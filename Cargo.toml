@@ -13,3 +13,4 @@ clap = { version = "4", features = ["derive"] }
 npyz = { version = "0.9", features = ["half"] }
 half = "2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+crossterm = "0.28"
