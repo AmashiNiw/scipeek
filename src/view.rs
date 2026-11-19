@@ -209,10 +209,74 @@ fn rgb(t: f64) -> [u8; 3] {
 
 pub fn show(args: &Args, a: &Array) -> Result<()> {
     let view = View::new(args, a)?;
+    if args.interactive {
+        return browse(view, args, a);
+    }
     write!(io::stdout(), "{}", view.render(a, args))?;
     Ok(())
 }
 
+struct Session;
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(
+            io::stdout(),
+            crossterm::style::ResetColor,
+            crossterm::cursor::Show,
+            terminal::LeaveAlternateScreen
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+fn browse(mut view: View, args: &Args, a: &Array) -> Result<()> {
+    use crossterm::{
+        cursor,
+        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    };
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "interactive mode requires a terminal"
+    );
+    ensure!(a.shape.len() >= 3, "interactive mode needs 3D or 4D data");
+    terminal::enable_raw_mode()?;
+    let _session = Session;
+    let mut out = io::stdout();
+    crossterm::execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
+    loop {
+        crossterm::queue!(
+            out,
+            cursor::MoveTo(0, 0),
+            terminal::Clear(terminal::ClearType::All)
+        )?;
+        write!(
+            out,
+            "{}\r\n  ← → slice    a axis    [ ] frame    q quit",
+            view.render(a, args).replace('\n', "\r\n")
+        )?;
+        out.flush()?;
+        match event::read()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => break,
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
+                KeyCode::Left => view.slice = view.slice.saturating_sub(1),
+                KeyCode::Right => view.slice = (view.slice + 1).min(a.shape[view.axis] - 1),
+                KeyCode::Char('a') => {
+                    view.axis = (view.axis + 1) % 3;
+                    view.slice = a.shape[view.axis] / 2;
+                }
+                KeyCode::Char('[') => view.frame = view.frame.saturating_sub(1),
+                KeyCode::Char(']') => {
+                    view.frame = (view.frame + 1).min(a.shape.get(3).copied().unwrap_or(1) - 1)
+                }
+                _ => {}
+            },
+            Event::Resize(..) => {}
+            _ => continue,
+        }
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

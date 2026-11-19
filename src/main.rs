@@ -39,6 +39,9 @@ struct Args {
     /// Render without ANSI escapes
     #[arg(long)]
     plain: bool,
+    /// Browse slices using arrows, a and [ ]
+    #[arg(short, long, conflicts_with = "list")]
+    interactive: bool,
 }
 
 struct Array {

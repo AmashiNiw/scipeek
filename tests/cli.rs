@@ -14,3 +14,13 @@ fn archive() {
     assert!(String::from_utf8_lossy(&view.stdout).contains("mean 2   max 3   nonfinite 1"));
     assert!(!run(&[path, "--key", "absent"]).status.success());
 }
+#[test]
+fn plain_and_ansi() {
+    let p = "tests/data/fortran.npy";
+    assert!(!run(&[p]).stdout.contains(&27));
+    assert!(run(&[p, "--color"]).stdout.contains(&27));
+    for flag in ["--slice", "--frame", "--axis"] {
+        assert!(!run(&[p, flag, "0"]).status.success());
+    }
+    assert!(!run(&[p, "-i"]).status.success());
+}
