@@ -103,6 +103,7 @@ fn read<R: Read>(stream: R, name: String) -> Result<Array> {
             .collect();
     }
     Ok(Array {
+        volume: false,
         name,
         dtype: code.into(),
         shape,

@@ -1,5 +1,6 @@
 mod numpy;
 mod view;
+mod volume;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -45,6 +46,7 @@ struct Args {
 }
 
 struct Array {
+    volume: bool,
     name: String,
     dtype: String,
     shape: Vec<usize>,
@@ -118,6 +120,10 @@ fn number(x: f64) -> String {
 }
 
 fn run(args: Args) -> Result<()> {
+    let filename = args.file.to_string_lossy().to_ascii_lowercase();
+    if filename.ends_with(".nii") || filename.ends_with(".nii.gz") {
+        return view::show(&args, &volume::open(&args)?);
+    }
     let Some(a) = numpy::open(&args)? else {
         return Ok(());
     };

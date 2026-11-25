@@ -22,7 +22,7 @@ impl View {
             d.len() == 4 || args.frame.is_none(),
             "--frame needs four axes"
         );
-        let axis = args.axis.unwrap_or(0);
+        let axis = args.axis.unwrap_or(if a.volume { 2 } else { 0 });
         ensure!(axis < 3, "axis must be 0, 1 or 2");
         let count = if d.len() >= 3 { d[axis] } else { 1 };
         let slice = args.slice.unwrap_or(count / 2);
@@ -55,17 +55,27 @@ impl View {
             1 => (0, 2),
             _ => (0, 1),
         };
+        let (x, y) = if a.volume { (y, x) } else { (x, y) };
         let mut pos = [0, 0, 0, self.frame];
         pos[self.axis] = self.slice;
         let mut pixels = Vec::with_capacity(shape[y] * shape[x]);
         for row in 0..shape[y] {
-            pos[y] = row;
+            pos[y] = if a.volume { shape[y] - 1 - row } else { row };
             for col in 0..shape[x] {
                 pos[x] = col;
-                let i = shape
-                    .iter()
-                    .zip(pos)
-                    .fold(0, |offset, (&size, p)| offset * size + p);
+                // NIfTI stores x fastest. NumPy inputs are normalized to C order.
+                let i = if a.volume {
+                    shape
+                        .iter()
+                        .zip(pos)
+                        .rev()
+                        .fold(0, |offset, (&size, p)| offset * size + p)
+                } else {
+                    shape
+                        .iter()
+                        .zip(pos)
+                        .fold(0, |offset, (&size, p)| offset * size + p)
+                };
                 pixels.push(a.values[i]);
             }
         }
@@ -283,6 +293,7 @@ mod tests {
     #[test]
     fn frames_and_axes() {
         let a = Array {
+            volume: false,
             name: "a".into(),
             dtype: "u1".into(),
             shape: vec![2, 3, 2, 2],
