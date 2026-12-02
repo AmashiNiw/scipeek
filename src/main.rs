@@ -43,6 +43,9 @@ struct Args {
     /// Browse slices using arrows, a and [ ]
     #[arg(short, long, conflicts_with = "list")]
     interactive: bool,
+    /// Use a grayscale heatmap
+    #[arg(long)]
+    gray: bool,
 }
 
 struct Array {

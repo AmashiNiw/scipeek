@@ -162,8 +162,15 @@ impl View {
                     };
                     let t = sample(2 * j);
                     if self.color {
-                        let [r, g, b] = rgb(t);
-                        let [u, v, z] = rgb(sample(2 * j + 1));
+                        let paint = |t: f64| {
+                            if args.gray && t.is_finite() {
+                                [(t.clamp(0., 1.) * 255.).round() as u8; 3]
+                            } else {
+                                rgb(t)
+                            }
+                        };
+                        let [r, g, b] = paint(t);
+                        let [u, v, z] = paint(sample(2 * j + 1));
                         write!(out, "\x1b[38;2;{r};{g};{b};48;2;{u};{v};{z}m▀").unwrap();
                     } else {
                         out.push(if t.is_finite() {
