@@ -1,3 +1,4 @@
+mod hdf;
 mod numpy;
 mod view;
 mod volume;
@@ -124,6 +125,15 @@ fn number(x: f64) -> String {
 
 fn run(args: Args) -> Result<()> {
     let filename = args.file.to_string_lossy().to_ascii_lowercase();
+    if [".h5", ".hdf5", ".h5ad"]
+        .iter()
+        .any(|ext| filename.ends_with(ext))
+    {
+        if let Some(a) = hdf::open(&args)? {
+            view::show(&args, &a)?;
+        }
+        return Ok(());
+    }
     if filename.ends_with(".nii") || filename.ends_with(".nii.gz") {
         return view::show(&args, &volume::open(&args)?);
     }
