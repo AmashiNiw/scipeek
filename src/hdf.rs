@@ -110,6 +110,11 @@ pub fn open(args: &Args) -> Result<Option<Array>> {
         "{} / {path}",
         args.file.file_name().unwrap_or_default().to_string_lossy()
     );
+    if let Ok(g) = file.group(path) {
+        return sparse(g, name)
+            .context("select a numeric dataset or sparse matrix with --key")
+            .map(Some);
+    }
     let ds = file.dataset(path).context("unknown dataset, use --list")?;
     let (dtype, values) = numeric(&ds)?;
     let shape = ds.shape().iter().map(|&n| n as usize).collect::<Vec<_>>();
@@ -124,4 +129,75 @@ pub fn open(args: &Args) -> Result<Option<Array>> {
         values,
         volume: false,
     }))
+}
+
+// AnnData stores CSR/CSC as three vectors. Bound the output even when
+// the logical matrix has billions of cells. Empty positions contribute zero.
+fn sparse(group: Group, name: String) -> Result<Array> {
+    let encoding = group.attribute("encoding-type")?.read_string()?;
+    let csr = match encoding.as_str() {
+        "csr_matrix" => true,
+        "csc_matrix" => false,
+        _ => bail!("expected a CSR or CSC matrix"),
+    };
+    let dims = group.attribute("shape")?.read_1d::<i64>()?;
+    ensure!(
+        dims.len() == 2 && dims.iter().all(|&d| d > 0 && d <= i32::MAX as i64),
+        "invalid sparse shape"
+    );
+    let (rows, cols) = (dims[0] as usize, dims[1] as usize);
+    let (major, minor) = if csr { (rows, cols) } else { (cols, rows) };
+    let index = |key: &str| -> Result<Vec<usize>> {
+        let ds = group.dataset(key)?;
+        ensure!(
+            matches!(ds.dtype(), Datatype::FixedPoint { .. }),
+            "expected integer indices"
+        );
+        let (_, v) = numeric(&ds)?;
+        v.into_iter()
+            .map(|i| {
+                ensure!((0.0..=i32::MAX as f64).contains(&i), "invalid sparse index");
+                Ok(i as usize)
+            })
+            .collect()
+    };
+    let offsets = index("indptr")?;
+    let indices = index("indices")?;
+    let (dtype, data) = numeric(&group.dataset("data")?)?;
+    ensure!(
+        offsets.len() == major + 1
+            && offsets[0] == 0
+            && offsets[major] == data.len()
+            && offsets.is_sorted()
+            && indices.len() == data.len(),
+        "invalid sparse offsets"
+    );
+    let dy = rows.div_ceil(512);
+    let dx = cols.div_ceil(512);
+    let height = rows.div_ceil(dy);
+    let width = cols.div_ceil(dx);
+    let mut values = vec![0.; height * width];
+    for (i, pair) in offsets.windows(2).enumerate() {
+        for j in pair[0]..pair[1] {
+            let k = indices[j];
+            ensure!(k < minor, "sparse index out of bounds");
+            let (r, c) = if csr { (i, k) } else { (k, i) };
+            values[(r / dy) * width + c / dx] += data[j];
+        }
+    }
+    let mut caption = format!("{name}  {encoding}");
+    if dy > 1 || dx > 1 {
+        for (i, value) in values.iter_mut().enumerate() {
+            let count = (rows - (i / width) * dy).min(dy) * (cols - (i % width) * dx).min(dx);
+            *value /= count as f64;
+        }
+        caption.push_str(&format!("  {rows} × {cols}  block means"));
+    }
+    Ok(Array {
+        name: caption,
+        dtype,
+        shape: vec![height, width],
+        values,
+        volume: false,
+    })
 }

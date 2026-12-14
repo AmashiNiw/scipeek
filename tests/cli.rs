@@ -44,3 +44,14 @@ fn hdf() {
     assert!(String::from_utf8_lossy(&img.stdout).contains("mean 9.5   max 19"));
     assert!(!run(&[p, "--key", "absent"]).status.success());
 }
+#[test]
+fn sparse() {
+    let p = "tests/data/sparse.h5ad";
+    for key in ["X", "layers/test"] {
+        let out = run(&[p, "--key", key]);
+        assert!(String::from_utf8_lossy(&out.stdout).contains("min 0   mean 2   max 8"));
+    }
+    assert!(!run(&[p, "--key", "layers/bad"]).status.success());
+    let out = run(&[p, "--key", "layers/big"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("block means"));
+}
