@@ -55,3 +55,11 @@ fn sparse() {
     let out = run(&[p, "--key", "layers/big"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("block means"));
 }
+
+#[test]
+fn demo() {
+    let out = run(&["--demo", "--plain"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("48 × 96 × 144"));
+    assert!(!run(&["--demo", "foo.npy"]).status.success());
+    assert!(!run(&["--demo", "--key", "test"]).status.success());
+}

@@ -7,11 +7,9 @@ use std::{
 };
 use zip::ZipArchive;
 
-pub fn open(args: &Args) -> Result<Option<Array>> {
-    let file =
-        BufReader::new(File::open(&args.file).with_context(|| args.file.display().to_string())?);
-    let name = args
-        .file
+pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
+    let file = BufReader::new(File::open(source).with_context(|| source.display().to_string())?);
+    let name = source
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()

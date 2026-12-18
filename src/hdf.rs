@@ -91,11 +91,11 @@ fn numeric(ds: &Dataset) -> Result<(String, Vec<f64>)> {
     })
 }
 
-pub fn open(args: &Args) -> Result<Option<Array>> {
+pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
     let options = OpenOptions::default().with_max_read_bytes(256 * 1024 * 1024);
-    let file = Hdf5File::open_with_options(&args.file, options)?;
+    let file = Hdf5File::open_with_options(source, options)?;
     let key = args.key.as_deref().or_else(|| {
-        args.file
+        source
             .to_string_lossy()
             .to_lowercase()
             .ends_with(".h5ad")
@@ -108,7 +108,7 @@ pub fn open(args: &Args) -> Result<Option<Array>> {
     let path = key.unwrap().trim_matches('/');
     let name = format!(
         "{} / {path}",
-        args.file.file_name().unwrap_or_default().to_string_lossy()
+        source.file_name().unwrap_or_default().to_string_lossy()
     );
     if let Ok(g) = file.group(path) {
         return sparse(g, name)

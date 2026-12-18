@@ -13,7 +13,11 @@ use std::{
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    file: PathBuf,
+    #[arg(required_unless_present = "demo")]
+    file: Option<PathBuf>,
+    /// Preview a built-in wave interference pattern
+    #[arg(long,conflicts_with_all=["file","list","key"])]
+    demo: bool,
     /// Select an array by name
     #[arg(short, long, conflicts_with = "list")]
     key: Option<String>,
@@ -124,23 +128,46 @@ fn number(x: f64) -> String {
 }
 
 fn run(args: Args) -> Result<()> {
-    let filename = args.file.to_string_lossy().to_ascii_lowercase();
+    let Some(source) = args.file.as_deref() else {
+        return view::show(&args, &demo());
+    };
+    let filename = source.to_string_lossy().to_ascii_lowercase();
     if [".h5", ".hdf5", ".h5ad"]
         .iter()
         .any(|ext| filename.ends_with(ext))
     {
-        if let Some(a) = hdf::open(&args)? {
+        if let Some(a) = hdf::open(&args, source)? {
             view::show(&args, &a)?;
         }
         return Ok(());
     }
     if filename.ends_with(".nii") || filename.ends_with(".nii.gz") {
-        return view::show(&args, &volume::open(&args)?);
+        return view::show(&args, &volume::open(&args, source)?);
     }
-    let Some(a) = numpy::open(&args)? else {
+    let Some(a) = numpy::open(&args, source)? else {
         return Ok(());
     };
     view::show(&args, &a)
+}
+
+fn demo() -> Array {
+    let mut values = Vec::with_capacity(48 * 96 * 144);
+    for t in 0..48 {
+        let phase = std::f64::consts::TAU * t as f64 / 48.;
+        for y in -48..48 {
+            for x in -72..72 {
+                let wave = |center: f64| ((x as f64 - center).hypot(y as f64) * 0.32 - phase).cos();
+                values.push((wave(-27.) + wave(27.)) / 2.);
+            }
+        }
+    }
+    Array {
+        volume: false,
+        name: "Two sources".into(),
+        dtype: "f64".into(),
+        shape: vec![48, 96, 144],
+        values,
+    }
 }
 
 fn main() {
