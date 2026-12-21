@@ -17,7 +17,7 @@ fn header(file: &mut File) -> Result<Header> {
     loop {
         file.read_exact(&mut block)
             .context("truncated FITS header")?;
-        for card in block.chunks_exact(80) {
+        for card in block.as_chunks::<80>().0 {
             ensure!(card.is_ascii(), "invalid FITS header");
             let line = std::str::from_utf8(card)?;
             let name = line[..8].trim_end();
