@@ -41,52 +41,17 @@ impl View {
         })
     }
 
-    fn plane(&self, a: &Array) -> (usize, usize, Vec<f64>) {
-        let shape = &a.shape;
-        if shape.len() < 3 {
-            return (
-                *shape.last().unwrap_or(&1),
-                if shape.len() == 2 { shape[0] } else { 1 },
-                a.values.clone(),
-            );
-        }
-        let (y, x) = match self.axis {
-            0 => (1, 2),
-            1 => (0, 2),
-            _ => (0, 1),
-        };
-        let (x, y) = if a.volume { (y, x) } else { (x, y) };
-        let mut pos = [0, 0, 0, self.frame];
-        pos[self.axis] = self.slice;
-        let mut pixels = Vec::with_capacity(shape[y] * shape[x]);
-        for row in 0..shape[y] {
-            pos[y] = if a.volume { shape[y] - 1 - row } else { row };
-            for col in 0..shape[x] {
-                pos[x] = col;
-                // NIfTI stores x fastest. NumPy inputs are normalized to C order.
-                let i = if a.volume {
-                    shape
-                        .iter()
-                        .zip(pos)
-                        .rev()
-                        .fold(0, |offset, (&size, p)| offset * size + p)
-                } else {
-                    shape
-                        .iter()
-                        .zip(pos)
-                        .fold(0, |offset, (&size, p)| offset * size + p)
-                };
-                pixels.push(a.values[i]);
-            }
-        }
-        (shape[x], shape[y], pixels)
-    }
-
-    fn render(&self, a: &Array, args: &Args) -> String {
+    fn render(&self, a: &Array, args: &Args) -> Result<String> {
         let (cols, rows) = terminal::size().unwrap_or((82, 30));
         let width = args.width.unwrap_or(cols.saturating_sub(4).clamp(8, 100)) as usize;
-        let height = args.height.unwrap_or(rows.saturating_sub(9).clamp(2, 32)) as usize;
-        let (nx, ny, values) = self.plane(a);
+        let height = args.height.unwrap_or(rows.saturating_sub(10).clamp(2, 32)) as usize;
+        let plane::Plane {
+            cols: nx,
+            rows: ny,
+            width: full_x,
+            height: full_y,
+            values,
+        } = a.plane(self.axis, self.slice, self.frame)?;
         let (lo, hi) = values
             .iter()
             .filter(|x| x.is_finite())
@@ -132,6 +97,15 @@ impl View {
             }
             out.push('\n');
         }
+        if full_x != nx || full_y != ny {
+            writeln!(
+                out,
+                "  sampled {} of {} values",
+                values.len(),
+                full_x * full_y
+            )
+            .unwrap();
+        }
         writeln!(out, "  {}\n", stats(&values)).unwrap();
         if ny == 1 {
             let trace = values
@@ -149,9 +123,9 @@ impl View {
                 .collect::<String>();
             writeln!(out, "  {bold}{trace}{reset}").unwrap();
         } else {
-            let ratio = (width as f64 / nx as f64).min((height * 2) as f64 / ny as f64);
-            let w = ((nx as f64 * ratio).round() as usize).max(1);
-            let h = ((ny as f64 * ratio / 2.).round() as usize).max(1);
+            let ratio = (width as f64 / full_x as f64).min((height * 2) as f64 / full_y as f64);
+            let w = ((full_x as f64 * ratio).round() as usize).max(1);
+            let h = ((full_y as f64 * ratio / 2.).round() as usize).max(1);
             for j in 0..h {
                 out.push_str(&" ".repeat(2 + width.saturating_sub(w) / 2));
                 for i in 0..w {
@@ -204,7 +178,7 @@ impl View {
             )
             .unwrap();
         }
-        out
+        Ok(out)
     }
 }
 
@@ -229,7 +203,7 @@ pub fn show(args: &Args, a: &Array) -> Result<()> {
     if args.interactive {
         return browse(view, args, a);
     }
-    write!(io::stdout(), "{}", view.render(a, args))?;
+    write!(io::stdout(), "{}", view.render(a, args)?)?;
     Ok(())
 }
 
@@ -269,7 +243,7 @@ fn browse(mut view: View, args: &Args, a: &Array) -> Result<()> {
         write!(
             out,
             "{}\r\n  ← → slice    a axis    [ ] frame    q quit",
-            view.render(a, args).replace('\n', "\r\n")
+            view.render(a, args)?.replace('\n', "\r\n")
         )?;
         out.flush()?;
         match event::read()? {
@@ -304,7 +278,7 @@ mod tests {
             name: "a".into(),
             dtype: "u1".into(),
             shape: vec![2, 3, 2, 2],
-            values: (0..24).map(f64::from).collect(),
+            data: Data::Memory((0..24).map(f64::from).collect()),
         };
         let mut view = View {
             axis: 0,
@@ -312,11 +286,20 @@ mod tests {
             frame: 1,
             color: false,
         };
-        assert_eq!(view.plane(&a).2, [13., 15., 17., 19., 21., 23.]);
+        assert_eq!(
+            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            [13., 15., 17., 19., 21., 23.]
+        );
         view.axis = 1;
-        assert_eq!(view.plane(&a).2, [5., 7., 17., 19.]);
+        assert_eq!(
+            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            [5., 7., 17., 19.]
+        );
         view.axis = 2;
-        assert_eq!(view.plane(&a).2, [3., 7., 11., 15., 19., 23.]);
+        assert_eq!(
+            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            [3., 7., 11., 15., 19., 23.]
+        );
     }
     #[test]
     fn palette() {

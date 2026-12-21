@@ -1,6 +1,9 @@
 mod hdf;
 mod numpy;
+mod plane;
+mod raw;
 mod view;
+use plane::Data;
 mod volume;
 
 use anyhow::{Context, Result, ensure};
@@ -58,7 +61,7 @@ struct Array {
     name: String,
     dtype: String,
     shape: Vec<usize>,
-    values: Vec<f64>,
+    data: Data,
 }
 
 fn checked_size(shape: &[usize]) -> Result<usize> {
@@ -67,7 +70,7 @@ fn checked_size(shape: &[usize]) -> Result<usize> {
         .try_fold(1usize, |p, &v| p.checked_mul(v))
         .context("shape overflow")?;
     ensure!(n > 0, "empty array");
-    ensure!(n <= 32 * 1024 * 1024, "array exceeds 32 Mi elements");
+    ensure!(shape.len() <= 4, "preview supports up to four dimensions");
     Ok(n)
 }
 
@@ -166,7 +169,7 @@ fn demo() -> Array {
         name: "Two sources".into(),
         dtype: "f64".into(),
         shape: vec![48, 96, 144],
-        values,
+        data: Data::Memory(values),
     }
 }
 

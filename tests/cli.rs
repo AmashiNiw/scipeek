@@ -63,3 +63,61 @@ fn demo() {
     assert!(!run(&["--demo", "foo.npy"]).status.success());
     assert!(!run(&["--demo", "--key", "test"]).status.success());
 }
+
+#[test]
+fn large_npy_reads_last_plane() {
+    use std::io::{Seek, SeekFrom, Write};
+    let path = std::env::temp_dir().join(format!("scipeek-{}.npy", std::process::id()));
+    let mut f = std::fs::File::create_new(&path).unwrap();
+    let header = "{'descr': '|u1', 'fortran_order': False, 'shape': (1048576, 8, 8), }";
+    f.write_all(b"\x93NUMPY\x01\x00\x76\x00").unwrap();
+    writeln!(f, "{header:<117}").unwrap();
+    f.seek(SeekFrom::Start(128 + (1 << 26) - 64)).unwrap();
+    f.write_all(&[11; 64]).unwrap();
+    drop(f);
+    let output = run(&[path.to_str().unwrap(), "--slice", "1048575"]);
+    std::fs::remove_file(path).unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("min 11   mean 11   max 11"));
+    assert!(!text.contains("sampled"));
+}
+
+#[test]
+fn large_hdf_selects_frame_and_slice() {
+    let out = run(&[
+        "tests/data/large.h5ad",
+        "-k",
+        "cube",
+        "--slice",
+        "4095",
+        "--frame",
+        "255",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("min 0   mean 31.5   max 63"));
+    assert!(!text.contains("sampled"));
+}
+
+#[test]
+fn large_plane_labels_sample_statistics() {
+    let out = run(&["tests/data/large.h5ad", "-k", "dense"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("sampled 262144 of 67108864 values"));
+    assert!(text.contains("min 2   mean 2   max 2"));
+}
+
+#[test]
+fn sparse_row_spans_batches() {
+    let out = run(&["tests/data/large.h5ad"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("block means"));
+    assert!(text.contains("min 1   mean 1   max 1"));
+}

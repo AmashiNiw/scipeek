@@ -14,5 +14,6 @@ npyz = { version = "0.9", features = ["half"] }
 half = "2"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 crossterm = "0.28"
-nifti = "0.17"
+nifti = { version = "0.17", default-features = false }
+flate2 = "1"
 hdf5-reader = { version = "0.13", default-features = false }

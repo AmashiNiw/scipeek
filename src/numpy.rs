@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::bail;
-use npyz::{NpyFile, Order};
+use npyz::{NpyHeader, Order};
+use raw::{Container, Kind::*, Raw};
 use std::{
     fs::File,
     io::{BufReader, Read},
@@ -32,7 +33,15 @@ pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
         let stream = archive
             .by_name(&format!("{key}.npy"))
             .context("unknown key, use --list")?;
-        return read(BufReader::new(stream), format!("{name} / {key}")).map(Some);
+        let len = stream.size();
+        return read(
+            BufReader::new(stream),
+            format!("{name} / {key}"),
+            source,
+            Container::Zip(format!("{key}.npy")),
+            len,
+        )
+        .map(Some);
     }
     ensure!(
         name.to_ascii_lowercase().ends_with(".npy"),
@@ -42,70 +51,62 @@ pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
         !args.list && args.key.is_none(),
         "expected an archive for --list or --key"
     );
-    read(file, name).map(Some)
+    let len = file.get_ref().metadata()?.len();
+    read(file, name, source, Container::File, len).map(Some)
 }
 
-fn read<R: Read>(stream: R, name: String) -> Result<Array> {
-    let file = NpyFile::new(stream)?;
+fn read<R: Read>(
+    stream: R,
+    name: String,
+    source: &std::path::Path,
+    container: Container,
+    len: u64,
+) -> Result<Array> {
+    let mut reader = stream.take(len);
+    let file = NpyHeader::from_reader(&mut reader)?;
     let shape = file
         .shape()
         .iter()
         .map(|&d| usize::try_from(d))
         .collect::<Result<Vec<_>, _>>()?;
-    let n = checked_size(&shape)?;
+
     let dtype = file.dtype().descr();
     let code = dtype
         .trim_matches('\'')
         .trim_start_matches(['<', '>', '|', '=']);
     let fortran = file.order() == Order::Fortran;
-    let strides = file.strides().to_vec();
-    macro_rules! values {
-        ($t:ty) => {
-            file.data::<$t>()?
-                .map(|x| x.map(|v| v as f64))
-                .collect::<io::Result<Vec<_>>>()?
-        };
-    }
-    let mut values = match code {
-        "f2" => file
-            .data::<half::f16>()?
-            .map(|x| x.map(f64::from))
-            .collect::<io::Result<Vec<_>>>()?,
-        "f4" => values!(f32),
-        "f8" => values!(f64),
-        "i1" => values!(i8),
-        "i2" => values!(i16),
-        "i4" => values!(i32),
-        "i8" => values!(i64),
-        "u1" => values!(u8),
-        "u2" => values!(u16),
-        "u4" => values!(u32),
-        "u8" => values!(u64),
-        "b1" => file
-            .data::<bool>()?
-            .map(|x| x.map(f64::from))
-            .collect::<io::Result<Vec<_>>>()?,
+    let kind = match code {
+        "f2" => F16,
+        "f4" => F32,
+        "f8" => F64,
+        "i1" => I8,
+        "i2" => I16,
+        "i4" => I32,
+        "i8" => I64,
+        "u1" => U8,
+        "u2" => U16,
+        "u4" => U32,
+        "u8" => U64,
+        "b1" => Bool,
         _ => bail!("unsupported NumPy dtype {dtype}"),
     };
-    ensure!(values.len() == n, "truncated array");
-    if fortran && shape.len() > 1 {
-        values = (0..n)
-            .map(|mut i| {
-                let mut index = 0;
-                for (&d, &stride) in shape.iter().zip(&strides).rev() {
-                    index += (i % d) * stride as usize;
-                    i /= d;
-                }
-                values[index]
-            })
-            .collect();
-    }
+    let raw = Raw {
+        source: source.into(),
+        container,
+        offset: len - reader.limit(),
+        fortran,
+        big: dtype.contains('>'),
+        kind,
+        slope: 1.,
+        intercept: 0.,
+    };
+    raw.validate(&shape, Some(len))?;
     Ok(Array {
         volume: false,
         name,
         dtype: code.into(),
         shape,
-        values,
+        data: Data::Raw(raw),
     })
 }
 
@@ -114,20 +115,27 @@ mod tests {
     use super::*;
     #[test]
     fn fortran() {
+        let source = std::path::Path::new("tests/data/fortran.npy");
         let a = read(
-            &include_bytes!("../tests/data/fortran.npy")[..],
+            File::open(source).unwrap(),
             "test".into(),
+            source,
+            Container::File,
+            source.metadata().unwrap().len(),
         )
         .unwrap();
         assert_eq!(a.shape, [2, 3]);
-        assert_eq!(a.values, [1., 2., 3., 4., 5., 6.]);
+        assert_eq!(a.plane(0, 0, 0).unwrap().values, [1., 2., 3., 4., 5., 6.]);
     }
     #[test]
     fn truncated() {
         assert!(
             read(
                 &include_bytes!("../tests/data/fortran.npy")[..130],
-                "test".into()
+                "test".into(),
+                "test".as_ref(),
+                Container::File,
+                130
             )
             .is_err()
         );

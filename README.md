@@ -49,7 +49,8 @@ stored voxel axes. SciPeek does not reorient scans or correct for voxel spacing.
 
 ## Reading the preview
 
-The histogram, statistics and colour range describe the selected plane.
+The histogram, statistics and colour range describe the selected plane or
+its [labelled sample](#large-files).
 NaN and infinity appear in cyan (`?` in text heatmaps) and are excluded
 from the statistics. Heatmaps use nearest-neighbour sampling, so small
 features can disappear. A 1D trace shows the peak in each horizontal bin.
@@ -60,16 +61,39 @@ features can disappear. A 1D trace shows the peak in each horizontal bin.
 - For an interactive file picker, try
   `fzf --preview 'scipeek --color --width 55 --height 20 {}'`.
 
-## Limits
+## Large files
 
-SciPeek reads the selected array into memory and converts values to
-64-bit floats. Integers above 2⁵³ can lose precision. Dense inputs are
-limited to four dimensions and 33,554,432 elements. Use trusted files.
+Preview a slice without loading the entire array.
 
-Sparse matrices wider or taller than 512 entries are reduced to a grid
-of block means, including implicit zeros. The header shows the original
-and reduced sizes. Statistics then describe those means. Each sparse
-storage vector has the same element limit as a dense array.
+```sh
+scipeek cube.npy --axis 0 --slice 1023
+scipeek series.nii --frame 75
+scipeek experiment.h5 --key /signals --slice 4
+```
+
+SciPeek reads every value in a dense plane up to 262,144 elements. For
+larger planes it selects a regular grid of up to 512 × 512 points, or up
+to 65,536 points for a trace. The header shows the sample size.
+
+```text
+  sampled 262144 of 67108864 values
+```
+
+When this line appears, **all statistics, including the nonfinite count,
+apply only to the sample**. A regular grid can miss outliers or repeat the
+same part of a periodic signal. Use the source data for exact analysis.
+
+| Format | How the preview reads data |
+| --- | --- |
+| `.npy`, `.nii` | Seeks to the selected values in file order. |
+| `.npz`, `.nii.gz` | Decompresses forward to the selected values. Each redraw starts a new pass. Use uncompressed files for frequent navigation. |
+| Dense HDF5 and AnnData | Requests the selected region and stride. Compressed chunks may still need full decoding. |
+| Sparse AnnData | Processes CSR or CSC vectors in batches of 65,536 entries. Large matrices use up to 512 × 512 block means, including implicit zeros. Statistics describe those means. |
+
+Memory also depends on archive metadata, HDF5 indexes and compression.
+SciPeek sets a 64 MiB HDF5 chunk limit. Dense arrays support up to four
+dimensions. Values are displayed as 64-bit floats, so integers above 2⁵³
+can lose precision. Use trusted files.
 
 ## Development
 
