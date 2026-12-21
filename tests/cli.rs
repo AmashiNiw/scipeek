@@ -24,3 +24,12 @@ fn plain_and_ansi() {
     }
     assert!(!run(&[p, "-i"]).status.success());
 }
+#[test]
+fn scaled_nifti() {
+    let p = "tests/data/time.nii.gz";
+    let img = run(&[p, "--slice", "1", "--frame", "1"]);
+    let text = String::from_utf8_lossy(&img.stdout);
+    assert!(text.contains("2 × 3 × 4 × 2"));
+    assert!(text.contains("min 16   mean 56   max 96"));
+    assert!(!run(&[p, "--frame", "2"]).status.success());
+}
