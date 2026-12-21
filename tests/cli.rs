@@ -123,6 +123,35 @@ fn sparse_row_spans_batches() {
 }
 
 #[test]
+fn checkerboard_and_exact_outlier() {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("scipeek-pattern-{}.npy", std::process::id()));
+    let mut f = std::fs::File::create_new(&path).unwrap();
+    let header = "{'descr': '|u1', 'fortran_order': False, 'shape': (1024, 1024), }";
+    f.write_all(b"\x93NUMPY\x01\x00\x76\x00").unwrap();
+    writeln!(f, "{header:<117}").unwrap();
+    let mut data = vec![0; 1024 * 1024];
+    for (i, v) in data.iter_mut().enumerate() {
+        *v = ((i / 1024 + i % 1024) % 2) as u8;
+    }
+    f.write_all(&data).unwrap();
+    drop(f);
+    let preview = run(&[path.to_str().unwrap()]);
+    let exact = run(&[path.to_str().unwrap(), "--exact"]);
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(128 + 76666)).unwrap();
+    file.write_all(&[240]).unwrap();
+    drop(file);
+    let rare = run(&[path.to_str().unwrap(), "--exact"]);
+    std::fs::remove_file(path).unwrap();
+    for output in [preview, exact] {
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("min 0   mean 0.5   max 1"));
+    }
+    assert!(String::from_utf8_lossy(&rare.stdout).contains("max 240"));
+}
+
+#[test]
 fn weights_and_bfloat() {
     let p = "tests/data/weights.safetensors";
     let list = run(&[p, "--list"]);
@@ -133,4 +162,10 @@ fn weights_and_bfloat() {
     assert!(String::from_utf8_lossy(&bias.stdout).contains("min -1   mean 0   max 1"));
     assert!(!run(&[p, "-k", "missing"]).status.success());
     assert!(!run(&["tests/data/broken.safetensors"]).status.success());
+}
+
+#[test]
+fn exact_sparse_counts_implicit_zeros() {
+    let out = run(&["tests/data/sparse.h5ad", "--exact"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("min 0   mean 2   max 8"));
 }

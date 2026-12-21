@@ -125,7 +125,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.shape, [2, 3]);
-        assert_eq!(a.plane(0, 0, 0).unwrap().values, [1., 2., 3., 4., 5., 6.]);
+        assert_eq!(
+            a.plane(
+                plane::Key {
+                    axis: 0,
+                    slice: 0,
+                    frame: 0,
+                    rect: a.bounds(0)
+                },
+                false
+            )
+            .unwrap()
+            .values,
+            [1., 2., 3., 4., 5., 6.]
+        );
     }
     #[test]
     fn truncated() {

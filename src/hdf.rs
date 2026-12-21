@@ -125,8 +125,13 @@ pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
     }))
 }
 
-// AnnData stores CSR/CSC as three vectors. Bound the output even when
-// the logical matrix has billions of cells. Empty positions contribute zero.
+pub struct Sparse {
+    group: Group,
+    csr: bool,
+    rows: usize,
+    cols: usize,
+}
+
 fn sparse(group: Group, name: String) -> Result<Array> {
     let encoding = group.attribute("encoding-type")?.read_string()?;
     let csr = match encoding.as_str() {
@@ -140,46 +145,112 @@ fn sparse(group: Group, name: String) -> Result<Array> {
         "invalid sparse shape"
     );
     let (rows, cols) = (dims[0] as usize, dims[1] as usize);
-    let (major, minor) = if csr { (rows, cols) } else { (cols, rows) };
-    let mut offsets = Vector::new(group.dataset("indptr")?, true)?;
-    let mut indices = Vector::new(group.dataset("indices")?, true)?;
-    let mut data = Vector::new(group.dataset("data")?, false)?;
-    let dtype = type_name(&data.ds)?;
-    ensure!(
-        offsets.len == major + 1 && offsets.index()? == 0 && indices.len == data.len,
-        "invalid sparse offsets"
-    );
-    let dy = rows.div_ceil(512);
-    let dx = cols.div_ceil(512);
-    let height = rows.div_ceil(dy);
-    let width = cols.div_ceil(dx);
-    let mut values = vec![0.; height * width];
-    for i in 0..major {
-        let end = offsets.index()?;
-        ensure!(end >= data.pos && end <= data.len, "invalid sparse offsets");
-        while data.pos < end {
-            let k = indices.index()?;
-            ensure!(k < minor, "sparse index out of bounds");
-            let (r, c) = if csr { (i, k) } else { (k, i) };
-            values[(r / dy) * width + c / dx] += data.next()?;
-        }
-    }
-    ensure!(data.pos == data.len, "incomplete sparse offsets");
-    let mut caption = format!("{name}  {encoding}");
-    if dy > 1 || dx > 1 {
-        for (i, value) in values.iter_mut().enumerate() {
-            let count = (rows - (i / width) * dy).min(dy) * (cols - (i % width) * dx).min(dx);
-            *value /= count as f64;
-        }
-        caption.push_str(&format!("  {rows} × {cols}  block means"));
-    }
+    let shape = vec![rows, cols];
+    checked_size(&shape)?;
     Ok(Array {
-        name: caption,
-        dtype,
-        shape: vec![height, width],
-        data: Data::Memory(values),
+        name: format!("{name}  {encoding}"),
+        dtype: type_name(&group.dataset("data")?)?,
+        shape,
+        data: Data::Sparse(Box::new(Sparse {
+            group,
+            csr,
+            rows,
+            cols,
+        })),
         volume: false,
     })
+}
+
+impl Sparse {
+    // When computing exact moments, combine repeated indices before counting
+    // implicit zeros. Sorted indices keep the memory cost independent of row size.
+    fn visit(
+        &self,
+        rect: plane::Rect,
+        exact: bool,
+        mut emit: impl FnMut(usize, usize, f64),
+    ) -> Result<usize> {
+        let (major, minor) = if self.csr {
+            (self.rows, self.cols)
+        } else {
+            (self.cols, self.rows)
+        };
+        let mut offsets = Vector::new(self.group.dataset("indptr")?, true)?;
+        let mut indices = Vector::new(self.group.dataset("indices")?, true)?;
+        let mut data = Vector::new(self.group.dataset("data")?, false)?;
+        ensure!(
+            offsets.len == major + 1 && offsets.index()? == 0 && indices.len == data.len,
+            "invalid sparse offsets"
+        );
+        let mut count = 0;
+        for i in 0..major {
+            let end = offsets.index()?;
+            ensure!(end >= data.pos && end <= data.len, "invalid sparse offsets");
+            let mut pending = None;
+            let mut flush = |k: usize, value: f64| {
+                let (r, c) = if self.csr { (i, k) } else { (k, i) };
+                if (rect.y..rect.y + rect.h).contains(&r) && (rect.x..rect.x + rect.w).contains(&c)
+                {
+                    emit(r - rect.y, c - rect.x, value);
+                    count += 1;
+                }
+            };
+            while data.pos < end {
+                let k = indices.index()?;
+                ensure!(k < minor, "sparse index out of bounds");
+                let mut v = data.next()?;
+                if let Some((last, prev)) = pending {
+                    ensure!(
+                        !exact || k >= last,
+                        "--exact needs sorted CSR/CSC indices. Run sort_indices() before saving"
+                    );
+                    if k == last {
+                        v += prev
+                    } else {
+                        flush(last, prev)
+                    }
+                }
+                pending = Some((k, v));
+            }
+            if let Some((k, v)) = pending {
+                flush(k, v)
+            }
+        }
+        ensure!(data.pos == data.len, "incomplete sparse offsets");
+        Ok((rect.w * rect.h).saturating_sub(count))
+    }
+
+    pub fn plane(&self, rect: plane::Rect, exact: bool) -> Result<plane::Plane> {
+        let dy = rect.h.div_ceil(512);
+        let dx = rect.w.div_ceil(512);
+        let rows = rect.h.div_ceil(dy);
+        let cols = rect.w.div_ceil(dx);
+        let mut values = vec![0.; rows * cols];
+        let mut stats = Stats::default();
+        let zeros = self.visit(rect, exact, |r, c, v| {
+            values[(r / dy) * cols + c / dx] += v;
+            if exact {
+                stats.record(v, 1)
+            }
+        })?;
+        for (i, v) in values.iter_mut().enumerate() {
+            let n = (rect.h - i / cols * dy).min(dy) * (rect.w - i % cols * dx).min(dx);
+            *v /= n as f64;
+        }
+        if exact {
+            stats.record(0., zeros);
+            self.visit(rect, true, |_, _, v| stats.bin(v, 1))?;
+            stats.bin(0., zeros);
+        } else {
+            stats = Stats::from_values(&values)
+        }
+        Ok(plane::Plane {
+            rows,
+            cols,
+            values,
+            stats,
+        })
+    }
 }
 
 fn type_name(ds: &Dataset) -> Result<String> {
