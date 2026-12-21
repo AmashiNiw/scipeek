@@ -1,31 +1,92 @@
 # SciPeek
 
-Inspect a NumPy array from the terminal.
+Look inside a NumPy array, an HDF5 dataset or an MRI scan without leaving
+your terminal. One command shows the shape, value range, histogram and a
+preview of the data.
+
+![Stepping through two interfering waves, then switching slices and axes in an MRI](docs/preview.gif)
+
+## Try it
+
+With a recent stable Rust toolchain, run
 
 ```sh
-cargo install --path .
-scipeek matrix.npy
-scipeek archive.npz --list
-scipeek archive.npz --key weights
+cargo install --git https://github.com/AmashiNiw/scipeek --locked
+scipeek --demo -i
 ```
 
-Statistics exclude NaN and infinity. The selected array must fit in memory and
-contain at most 33,554,432 values.
+The wave demo runs offline. SciPeek needs neither Python nor a system HDF5
+installation. The MRI in the recording is a separate [public template](#recording).
 
-[MIT](LICENSE)
-
-Use `-i` on a 3D or 4D array. Move through slices with the arrow keys,
-switch axes with `a`, change the frame with `[` or `]`, and quit with `q`.
-Use `--plain` for text or `--color` to force true color in a pipe.
-
-## MRI
+## Open a file
 
 ```sh
-scipeek scan.nii.gz -i --gray
+scipeek weights.npy
+scipeek results.npz --list
+scipeek results.npz --key embeddings
+scipeek scan.nii.gz --gray -i
 scipeek bold.nii --axis 2 --slice 20 --frame 12
+scipeek experiment.h5
+scipeek experiment.h5 --key /runs/first
+scipeek cells.h5ad
 ```
 
-For single-file NIfTI-1 images, SciPeek applies intensity scaling and starts
-on axis 2. The last dimension indexes time. Slices use stored voxel axes,
-without affine reorientation or physical spacing correction. Statistics and
-colour limits describe the displayed plane.
+Use `-i` with 3D or 4D arrays. Press **←** or **→** to move through slices,
+**a** to change axes, **[** or **]** to step through frames and **q** to quit.
+Indices start at zero. The fourth axis always selects the frame.
+
+| File | Default view |
+| --- | --- |
+| `.npy` | Numeric or boolean array. Both C and Fortran order work. |
+| `.npz` | First array alphabetically. Use `--list` and `--key` to choose another. |
+| `.h5`, `.hdf5` | Group and dataset paths with dimensions. Select a numeric dataset with `--key`. |
+| `.h5ad` | The expression matrix at `/X`. Use `--key` for layers or embeddings. Dense, CSR and CSC matrices work. |
+| `.nii`, `.nii.gz` | Middle slice on axis 2 of a 3D or 4D single-file NIfTI-1 image. |
+
+NumPy and HDF5 start on axis 0. For example, `scipeek stack.npy --slice 5`
+shows the sixth matrix of a 3D stack. NIfTI uses intensity scaling and
+stored voxel axes. SciPeek does not reorient scans or correct for voxel spacing.
+
+## Reading the preview
+
+The histogram, statistics and colour range describe the selected plane.
+NaN and infinity appear in cyan (`?` in text heatmaps) and are excluded
+from the statistics. Heatmaps use nearest-neighbour sampling, so small
+features can disappear. A 1D trace shows the peak in each horizontal bin.
+
+- Use `--width 60 --height 18` to fit the plot in a small terminal.
+- Use `--plain` for text or `--color` for true colour. Piped output and
+  terminals with `NO_COLOR` set default to text.
+- For an interactive file picker, try
+  `fzf --preview 'scipeek --color --width 55 --height 20 {}'`.
+
+## Limits
+
+SciPeek reads the selected array into memory and converts values to
+64-bit floats. Integers above 2⁵³ can lose precision. Dense inputs are
+limited to four dimensions and 33,554,432 elements. Use trusted files.
+
+Sparse matrices wider or taller than 512 entries are reduced to a grid
+of block means, including implicit zeros. The header shows the original
+and reduced sizes. Statistics then describe those means. Each sparse
+storage vector has the same element limit as a dense array.
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+## Recording
+
+The second part of the GIF uses the [ICBM 152 nonlinear symmetric 2009a
+T1 template](https://www.bic.mni.mcgill.ca/ServicesAtlases/ICBM152NLin2009)
+distributed by [Nilearn](https://github.com/nilearn/nilearn/tree/main/nilearn/datasets/data).
+The scan is not bundled with the executable.
+
+Copyright (C) 1993–2004 Louis Collins, McConnell Brain Imaging Centre,
+Montreal Neurological Institute, McGill University.
+
+The code is [MIT licensed](LICENSE). The MRI imagery retains the atlas terms.

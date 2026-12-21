@@ -153,7 +153,7 @@ impl View {
             let w = ((nx as f64 * ratio).round() as usize).max(1);
             let h = ((ny as f64 * ratio / 2.).round() as usize).max(1);
             for j in 0..h {
-                out.push_str("  ");
+                out.push_str(&" ".repeat(2 + width.saturating_sub(w) / 2));
                 for i in 0..w {
                     let sample = |y: usize| {
                         scale(
