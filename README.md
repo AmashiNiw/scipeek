@@ -61,6 +61,22 @@ features can disappear. A 1D trace shows the peak in each horizontal bin.
 - For an interactive file picker, try
   `fzf --preview 'scipeek --color --width 55 --height 20 {}'`.
 
+## Yazi
+
+The [preview plugin](integrations/scipeek.yazi/main.lua) runs SciPeek on the
+highlighted file. With SciPeek on your PATH, copy the plugin from this
+checkout into your Yazi configuration directory. On macOS and Linux, run
+
+```sh
+config="${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}"
+mkdir -p "$config/plugins"
+cp -R integrations/scipeek.yazi "$config/plugins/"
+```
+
+Merge [these preview rules](integrations/yazi.toml) into the existing
+`[plugin]` section of `yazi.toml`, then restart Yazi. Tested with Yazi 26.9.1.
+For fzf, try `fzf --preview 'scipeek --color --width 55 --height 20 -- {}'`.
+
 ## Large files
 
 Preview a slice without loading the entire array.
