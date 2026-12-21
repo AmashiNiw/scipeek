@@ -135,12 +135,8 @@ fn preview(
     columns: usize,
     width: usize,
 ) -> Result<()> {
-    let color = args.use_color();
-    let (bold, reset) = if color {
-        ("\x1b[1;38;2;255;177;108m", "\x1b[0m")
-    } else {
-        ("", "")
-    };
+    let color = args.color_mode();
+    let (bold, reset) = color.heading();
     let mut widths = Vec::new();
     let mut left = width;
     for i in 0..rows[0].len() {

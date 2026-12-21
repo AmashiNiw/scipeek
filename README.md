@@ -123,7 +123,9 @@ decompression.
 - Heatmaps average values within each screen cell. Very thin matrices
   expand to stay readable. Row and column vectors show a peak trace.
 - Use `--width 60 --height 18` to limit the plot size, `--plain` for logs
-  or `--color` for true colour in a pipe. SciPeek respects `NO_COLOR`.
+  or `--color` to keep colour in a pipe. SciPeek respects `NO_COLOR`.
+- Apple Terminal uses a 256-colour palette. For a larger heatmap, enlarge
+  the terminal window. The preview adjusts as you resize it.
 
 ## Yazi
 

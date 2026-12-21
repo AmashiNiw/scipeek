@@ -110,3 +110,23 @@ const INFERNO: [[u8; 3]; 33] = [
     [243, 246, 138],
     [252, 255, 164],
 ];
+
+// Compare the closest xterm colour cube entry with the closest grey.
+// Entries 0..16 depend on the user's terminal theme.
+pub fn indexed(rgb: [u8; 3]) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let cube = rgb.map(|v| (0..6).min_by_key(|&i| LEVELS[i].abs_diff(v)).unwrap());
+    let mean = rgb.map(i32::from).iter().sum::<i32>() / 3;
+    let grey = ((mean - 8 + 5) / 10).clamp(0, 23) as u8;
+    let distance = |other: [u8; 3]| {
+        rgb.iter()
+            .zip(other)
+            .map(|(&a, b)| i32::from(a.abs_diff(b)).pow(2))
+            .sum::<i32>()
+    };
+    if distance([8 + 10 * grey; 3]) < distance(cube.map(|i| LEVELS[i])) {
+        232 + grey
+    } else {
+        (16 + 36 * cube[0] + 6 * cube[1] + cube[2]) as u8
+    }
+}

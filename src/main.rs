@@ -49,7 +49,7 @@ struct Args {
     /// Index on the last axis of a 4D array
     #[arg(long)]
     frame: Option<usize>,
-    /// Force true color even when output is redirected
+    /// Force color even when output is redirected
     #[arg(long, conflicts_with = "plain")]
     color: bool,
     /// Render without ANSI escapes
@@ -69,10 +69,41 @@ struct Args {
     palette: palette::Palette,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorMode {
+    Plain,
+    Indexed,
+    Rgb,
+}
+
+impl ColorMode {
+    fn heading(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Plain => ("", ""),
+            Self::Indexed => ("\x1b[1;38;5;215m", "\x1b[0m"),
+            Self::Rgb => ("\x1b[1;38;2;255;177;108m", "\x1b[0m"),
+        }
+    }
+}
+
 impl Args {
-    fn use_color(&self) -> bool {
-        self.color
-            || (!self.plain && io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none())
+    fn color_mode(&self) -> ColorMode {
+        let env = |key| std::env::var(key).unwrap_or_default();
+        if !self.color
+            && (self.plain
+                || !io::stdout().is_terminal()
+                || std::env::var_os("NO_COLOR").is_some()
+                || env("TERM") == "dumb")
+        {
+            ColorMode::Plain
+        } else if env("TERM_PROGRAM") == "Apple_Terminal"
+            || (env("TERM").ends_with("256color")
+                && !matches!(env("COLORTERM").as_str(), "truecolor" | "24bit"))
+        {
+            ColorMode::Indexed
+        } else {
+            ColorMode::Rgb
+        }
     }
 }
 

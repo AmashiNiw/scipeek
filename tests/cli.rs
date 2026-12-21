@@ -278,3 +278,27 @@ fn invalid_input_returns_errors() {
         assert_eq!(out.status.code(), Some(1));
     }
 }
+
+#[test]
+fn terminal_colour_modes() {
+    for file in ["tests/data/multi.fits", "tests/data/flux.csv"] {
+        let render = |program: &str, flag: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_scipeek"))
+                .env("TERM_PROGRAM", program)
+                .env("TERM", "xterm-256color")
+                .env("COLORTERM", "truecolor")
+                .args([file, flag])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let apple = render("Apple_Terminal", "--color");
+        assert!(apple.contains("38;5;") && !apple.contains("38;2;"));
+        if file.ends_with("fits") {
+            assert!(apple.contains("48;5;") && !apple.contains("48;2;"));
+        }
+        assert!(render("iTerm.app", "--color").contains("38;2;"));
+        assert!(!render("Apple_Terminal", "--plain").contains('\x1b'));
+    }
+}

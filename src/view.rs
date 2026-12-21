@@ -26,7 +26,7 @@ impl Cache {
 struct View {
     key: Key,
     palette: Palette,
-    color: bool,
+    color: ColorMode,
     cursor: Option<(usize, usize)>,
     cache: Cache,
 }
@@ -49,7 +49,7 @@ impl View {
         ensure!(slice < count, "slice out of range (length {count})");
         let frame = args.frame.unwrap_or(0);
         ensure!(frame < *d.get(3).unwrap_or(&1), "frame out of range");
-        let color = args.use_color();
+        let color = args.color_mode();
         let key = Key {
             axis,
             slice,
@@ -147,11 +147,7 @@ impl View {
         let height = args.height.unwrap_or(rows.saturating_sub(11).clamp(2, 32)) as usize;
         let plane = self.cache.get(a, self.key, args.exact)?;
         let s = &plane.stats;
-        let (bold, reset) = if self.color {
-            ("\x1b[1;38;2;255;177;108m", "\x1b[0m")
-        } else {
-            ("", "")
-        };
+        let (bold, reset) = self.color.heading();
         let mut out = String::new();
         writeln!(
             out,
@@ -269,7 +265,11 @@ impl View {
         // Keep narrow matrices legible. Preserve square pixels for normal aspect ratios.
         let w = ((r.w as f64 * ratio).round() as usize).clamp(width.min(12), width);
         let h = ((r.h as f64 * ratio / 2.).round() as usize).clamp(height.min(4), height);
-        let lines = if self.color { 2 * h } else { h };
+        let lines = if self.color != ColorMode::Plain {
+            2 * h
+        } else {
+            h
+        };
         let marker = self.cursor.map(|(x, y)| {
             (
                 ((x - r.x) as u128 * w as u128 / r.w as u128) as usize,
@@ -281,15 +281,27 @@ impl View {
             for i in 0..w {
                 let sample = |line: usize| p.stats.scale(block(p, i, line, w, lines));
                 if marker == Some((i, j)) {
-                    out.push_str(if self.color {
+                    out.push_str(if self.color != ColorMode::Plain {
                         "\x1b[30;107m+\x1b[0m"
                     } else {
                         "+"
                     });
-                } else if self.color {
-                    let [r, g, b] = self.palette.rgb(sample(2 * j));
-                    let [u, v, z] = self.palette.rgb(sample(2 * j + 1));
-                    write!(out, "\x1b[38;2;{r};{g};{b};48;2;{u};{v};{z}m▀").unwrap();
+                } else if self.color != ColorMode::Plain {
+                    let top = self.palette.rgb(sample(2 * j));
+                    let bottom = self.palette.rgb(sample(2 * j + 1));
+                    if self.color == ColorMode::Indexed {
+                        write!(
+                            out,
+                            "\x1b[38;5;{};48;5;{}m▀",
+                            palette::indexed(top),
+                            palette::indexed(bottom)
+                        )
+                        .unwrap();
+                    } else {
+                        let [r, g, b] = top;
+                        let [u, v, z] = bottom;
+                        write!(out, "\x1b[38;2;{r};{g};{b};48;2;{u};{v};{z}m▀").unwrap();
+                    }
                 } else {
                     let t = sample(j);
                     out.push(if t.is_finite() {
@@ -299,7 +311,7 @@ impl View {
                     });
                 }
             }
-            if self.color {
+            if self.color != ColorMode::Plain {
                 out.push_str("\x1b[0m")
             }
             out.push('\n');
