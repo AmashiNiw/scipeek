@@ -1,54 +1,79 @@
 # SciPeek
 
-Open a model checkpoint, scroll through an MRI scan or inspect a single-cell
-matrix in your terminal. SciPeek shows the data type, shape, distribution and
-a heatmap. Move the cursor to read individual values.
+**`cat` for scientific data.** Type `scipeek` followed by a file name to see
+the first rows of a table, a trace of a signal or a heatmap of an array.
+It works over SSH and writes plain text when piped.
 
-![Inspecting a convolutional layer, changing MRI slices, then zooming into a single-cell expression matrix in SciPeek](docs/preview.gif)
+```sh
+scipeek spectrum.parquet          # Read the first rows
+scipeek spectrum.parquet -k flux  # Plot one column
+scipeek galaxy.fits -i            # Zoom in and inspect pixels
+```
 
-*Recorded in a terminal with [FusionProbe weights, an MRI template and 10x PBMC data](#recording).*
+![SciPeek zooms into a simulated galaxy, plots a Parquet column, prints CSV peaks and steps through a Zarr cube](docs/preview.gif)
 
-## Try it
+The two peaks in the spectrum come from opposite sides of the rotating
+disk. Watch the bright region move across the galaxy as the Zarr slice
+changes from channel 14 to 64. [Recreate the demo](DATA.md#galaxy-demo).
 
-From a source checkout with stable Rust installed, run
+## Quick start
+
+From a checkout with Rust and a C/C++ toolchain installed, run
 
 ```sh
 cargo install --path . --locked
 scipeek --demo -i
 ```
 
-The built-in wave demo runs offline. SciPeek needs neither Python nor a
-system HDF5 installation.
-
-Press **+** to zoom, **i** to inspect a value and **h j k l** to move.
-Press **p** to cycle through Ember, Viridis, Inferno and grayscale.
+The built-in wave demo runs offline. Press **+** to zoom, **i** to inspect a
+value and **h j k l** to move. Press **q** to quit. SciPeek runs without
+Python or a system HDF5 installation.
 
 ## Open a file
 
+Use `--list` to see what’s inside a file and `-k` to pick a column, array or
+image. Add `-i` to explore it interactively.
+
 ```sh
-scipeek model.safetensors --list
-scipeek model.safetensors -k layer.weight -i
-scipeek embeddings.npy --exact
-scipeek archive.npz --key features
-scipeek scan.nii.gz --gray -i
-scipeek bold.nii --axis 2 --slice 20 --frame 12
-scipeek experiment.h5 --key /runs/first
+scipeek observations.csv -k temperature --exact
+scipeek run.zarr --list
+scipeek run.zarr -k /raw/map --slice 3 -i
+scipeek exposure.fits -k SCI --gray
+scipeek embeddings.npy
+scipeek weights.safetensors -k layer.weight -i
+scipeek experiment.h5 -k /runs/first
 scipeek cells.h5ad --palette viridis -i
+scipeek volume.nii.gz --gray -i
 ```
 
-| File | What opens first |
-| --- | --- |
-| `.safetensors` | Largest supported 2D tensor by byte size, then the largest supported tensor if there are no matrices. Use `--list` for names, types and shapes. |
-| `.npy` | A numeric or boolean array in C or Fortran order. |
-| `.npz` | First array alphabetically. Use `--list` and `--key` to choose another. |
-| `.h5`, `.hdf5` | Group paths and dataset dimensions. Pass `--key` to open a numeric dataset. |
-| `.h5ad` | Expression matrix at `/X`. Dense, CSR and CSC matrices work, including named layers and embeddings. |
-| `.nii`, `.nii.gz` | Middle slice on axis 2 of a 3D or 4D single-file NIfTI-1 image. |
+[Watch the array demo](docs/arrays.gif) for model weights, volume slices
+and single-cell expression.
 
-For images and weights, axis numbers refer to the stored dimensions.
-Indices start at zero. NumPy, HDF5 and SafeTensors start on axis 0.
-The fourth axis selects the frame. NIfTI uses intensity scaling and voxel
-axes without affine reorientation or physical spacing correction.
+| Format | Default view |
+| --- | --- |
+| CSV `.csv` | First 10 records after the header. Quoted commas and newlines are supported. |
+| Parquet `.parquet`, `.pq` | First 10 rows of a flat table. Use `--list` for column names and physical types. |
+| Zarr `.zarr/` | A local v2 or v3 array, or a list of array paths in a group |
+| FITS `.fits`, `.fit`, `.fts` | First nonempty image. Select another by extension name or zero-based HDU number. |
+| NumPy `.npy` | A numeric or boolean array in C or Fortran order |
+| NumPy `.npz` | First array alphabetically. Use `--list` and `--key` to select another. |
+| HDF5 `.h5`, `.hdf5` | Dataset paths and dimensions. Pass `--key` to open a numeric dataset. |
+| SafeTensors `.safetensors` | Largest supported matrix by byte size, falling back to the largest supported tensor |
+| AnnData `.h5ad` | Expression matrix at `/X`. Use `--key` for layers and embeddings. |
+| NIfTI `.nii`, `.nii.gz` | Middle slice on axis 2 of a 3D or 4D single-file NIfTI-1 image |
+
+For tables, `--height` sets the row limit and `--width` limits the table body.
+A dot (`·`) marks an empty field or null. Use `-k` with a numeric column to
+plot it in row order. Empty CSV fields and Parquet nulls count as nonfinite
+values in the trace. CSV input must be comma-separated UTF-8 with a header.
+
+FITS images use array order (height × width for a 2D image). SciPeek applies
+`BSCALE`, `BZERO` and integer `BLANK` values. FITS tables, compressed images
+and sky-coordinate transformations are outside the viewer’s scope.
+
+Indices start at zero. Use `--axis` and `--slice` to select a plane, or
+`--frame` to select an index on the fourth axis. NIfTI uses intensity scaling
+and stored voxel axes without reorientation or spacing correction.
 
 ## Keyboard controls
 
@@ -71,32 +96,34 @@ Inspection reads the source value at the selected coordinate, even when
 a heatmap pixel represents many elements. For sparse matrices or compressed
 files, moving the cursor over a reduced preview can require another pass.
 
-## Preview or exact statistics?
+## How accurate is the preview?
 
-For a quick look, run `scipeek embeddings.npy`. When a dense window exceeds
-262,144 values, SciPeek samples adjacent pairs across the window. This helps
-avoid a regular stride picking only one colour of a checkerboard.
+SciPeek reads every value in a dense window up to 262,144 elements.
+For larger windows it samples adjacent pairs across the data and shows
+how many values it used.
 
 ```text
   sampled 262144 of 1048576 values
   min 0   mean 0.5   max 1   nonfinite 0
 ```
 
-**Use `--exact` to check for rare outliers or missing values.** It scans
-every element of the visible window for the minimum, maximum, mean,
-nonfinite count and histogram. The graphic still fits the terminal.
-Zooming changes the window being measured. Exact scans can require two
-additional passes, including decompression.
+**Use `--exact` to check for rare outliers or missing values.** It scans the
+entire visible window for the minimum, mean, maximum, nonfinite count and
+histogram. The heatmap stays compact. Zooming changes the window being
+measured. A full scan can require two additional passes, including
+decompression.
 
-- Without `--exact`, statistics describe the preview. Sampling can miss
-  rare values. NaN and infinity are counted separately from finite values
-  and marked in cyan or with `?` in plain heatmaps.
-- Sparse previews use block averages including implicit zeros. Exact
-  statistics include those zeros and require sorted CSR or CSC indices.
+- The default summary uses seven significant digits and expands close
+  values when rounding would hide a difference. Exact mode shows the
+  full precision of the computed 64-bit values.
+- NaN and infinity are excluded from the finite statistics. They appear
+  in cyan or as `?` in plain heatmaps.
+- Sparse CSR and CSC previews use block averages including implicit zeros.
+  Exact scans require sorted indices.
 - Heatmaps average values within each screen cell. Very thin matrices
   expand to stay readable. Row and column vectors show a peak trace.
-- Set `--width 60 --height 18` to bound the plot. Use `--plain` for logs
-  and `--color` for true colour in a pipe. SciPeek respects `NO_COLOR`.
+- Use `--width 60 --height 18` to limit the plot size, `--plain` for logs
+  or `--color` for true colour in a pipe. SciPeek respects `NO_COLOR`.
 
 ## Yazi
 
@@ -111,19 +138,24 @@ cp -R integrations/scipeek.yazi "$config/plugins/"
 ```
 
 Merge [these preview rules](integrations/yazi.toml) into the existing
-`[plugin]` section of `yazi.toml`, then restart Yazi. Tested with Yazi 26.9.1.
+`[plugin]` section of `yazi.toml`, then restart Yazi.
 For fzf, try `fzf --preview 'scipeek --color --width 55 --height 20 -- {}'`.
 
 ## Large files
 
-SciPeek seeks directly in NumPy, NIfTI and SafeTensors files. For archives
+Table previews read only the first records. Selecting a CSV column requires
+a pass to count rows, then a streaming pass to plot it. Parquet traces read
+the selected column. Zarr reads chunks touched by the preview, so a sample
+spread across the whole array can still touch every chunk.
+
+SciPeek seeks directly in NPY, FITS, uncompressed NIfTI and SafeTensors files. For archives
 and gzip streams, uncached windows require forward decompression. HDF5
 reads selected regions. Sparse vectors are processed in batches of 65,536.
 
 Dense inputs support up to four dimensions. SafeTensors supports booleans,
 8–64 bit integers, F16, BF16, F32 and F64. Integer values above 2⁵³ can
-lose precision when converted to 64-bit floats. HDF5 chunks are limited to
-64 MiB and SafeTensors headers to 100 MB. Use trusted files.
+lose precision when converted to 64-bit floats. HDF5 and Zarr chunks are
+limited to 64 MiB and SafeTensors headers to 100 MB. Use trusted files.
 
 ## Development
 
@@ -135,22 +167,6 @@ cargo test --locked
 
 The GitHub Actions workflow runs these checks on Linux, macOS and Windows.
 
-## Recording
+## Licence
 
-1. **Neural network.** The accelerometer branch of the [FusionProbe activity
-   classifier](https://github.com/AmashiNiw/fusionprobe/blob/main/examples/sensors.py),
-   trained with 40% gyroscope dropout on [UCI HAR](https://doi.org/10.24432/C54S4K)
-   (Reyes-Ortiz et al., CC BY 4.0). The recording uses the middle kernel position
-   of `acc.6.weight` in a SafeTensors checkpoint.
-2. **MRI.** The [ICBM 152 nonlinear symmetric 2009a T1 template](https://www.bic.mni.mcgill.ca/ServicesAtlases/ICBM152NLin2009)
-   distributed by [Nilearn](https://github.com/nilearn/nilearn/tree/main/nilearn/datasets/data).
-   Copyright (C) 1993–2004 Louis Collins, McConnell Brain Imaging Centre,
-   Montreal Neurological Institute, McGill University.
-3. **Single-cell expression.** [3k PBMCs from a Healthy Donor](https://www.10xgenomics.com/datasets/3-k-pbm-cs-from-a-healthy-donor-1-standard-1-1-0)
-   by 10x Genomics, Cell Ranger 1.1.0, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-   The [preparation script](examples/pbmc.py) normalises and log-transforms
-   counts, selects 54 cells and 80 variable genes and orders them by similarity.
-
-The code is [MIT licensed](LICENSE). Data and MRI imagery retain their original
-terms. Viridis and Inferno are by Nathaniel J. Smith and Stefan van der Walt
-([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
+[MIT](LICENSE) · [Demo data and credits](DATA.md)

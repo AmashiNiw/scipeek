@@ -169,3 +169,112 @@ fn exact_sparse_counts_implicit_zeros() {
     let out = run(&["tests/data/sparse.h5ad", "--exact"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("min 0   mean 2   max 8"));
 }
+
+fn preview(args: &[&str]) -> String {
+    let output = run(args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn csv_quotes_headers_and_limits() {
+    let csv = "tests/data/flux.csv";
+    let text = preview(&[csv, "--plain"]);
+    assert!(text.contains("4 rows    3 columns"));
+    assert!(text.contains("A, B") && text.contains("a \"quote\""));
+    assert!(text.contains("red�giant"));
+    assert!(!text.contains('\x1b'));
+    assert_eq!(preview(&[csv, "--list"]), "object\nflux\nnote\n");
+    let head = preview(&[csv, "--height", "2"]);
+    assert!(head.contains("first 2 rows") && !head.contains("quote"));
+    assert!(preview(&[csv, "--width", "8"]).contains("1 of 3 columns"));
+}
+
+#[test]
+fn parquet_schema_and_multiple_row_groups() {
+    let path = "tests/data/flux.parquet";
+    assert!(preview(&[path, "--list"]).contains("flux  DOUBLE"));
+    let text = preview(&[path, "--color"]);
+    assert!(text.contains("4 rows    3 columns") && text.contains("·") && text.contains('\x1b'));
+    assert!(preview(&[path, "-k", "id"]).contains("min 9   mean 13.75   max 18"));
+}
+
+#[test]
+fn table_traces_agree_on_missing_values() {
+    for path in ["tests/data/flux.csv", "tests/data/flux.parquet"] {
+        let text = preview(&[path, "-k", "flux", "--exact"]);
+        assert!(text.contains("min 1   mean 3   max 5   nonfinite 1"));
+        for args in [
+            &[path, "-k", "object"][..],
+            &[path, "-k", "absent"],
+            &[path, "--exact"],
+        ] {
+            assert!(!run(args).status.success());
+        }
+    }
+}
+
+#[test]
+fn fits_image_extensions_scale_and_blank() {
+    let path = "tests/data/multi.fits";
+    let list = preview(&[path, "--list"]);
+    assert!(list.contains("2  SCI") && list.contains("3  ERR"));
+    let sci = preview(&[path]);
+    assert_eq!(sci, preview(&[path, "-k", "2"]));
+    assert!(sci.contains("min 12   mean 14   max 16   nonfinite 1"));
+    let err = preview(&[path, "-k", "ERR", "-s", "1"]);
+    assert!(err.contains("min 6   mean 8.5   max 11"));
+    assert!(!run(&[path, "-k", "1"]).status.success());
+}
+
+#[test]
+fn zarr_v2_fortran_order_and_implicit_fill() {
+    let path = "tests/data/grid.zarr/";
+    let text = preview(&[path]);
+    assert!(text.contains("min -2   mean 0   max 4"));
+    assert!(preview(&[path, "--list"]).contains("int16  3 × 3"));
+}
+
+#[test]
+fn zarr_v3_nested_array_and_partial_chunks() {
+    let path = "tests/data/run.zarr";
+    assert!(preview(&[path]).contains("/raw/map  float32  2 × 3 × 4"));
+    let slice = preview(&[path, "-k", "/raw/map", "--axis", "2", "-s", "1"]);
+    assert!(slice.contains("min 1   mean 11   max 21"));
+    assert!(preview(&[path, "-k", "raw/map", "-s", "0"]).contains("min 0   mean 5.5   max 11"));
+    assert!(!run(&[path, "-k", "../grid.zarr"]).status.success());
+}
+
+#[test]
+fn streaming_csv_finds_unsampled_outlier() {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("scipeek-large-{}.csv", std::process::id()));
+    let mut w = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    writeln!(w, "signal\n9").unwrap();
+    for _ in 0..300000 {
+        writeln!(w, "0").unwrap();
+    }
+    drop(w);
+    let p = path.to_str().unwrap();
+    let sampled = preview(&[p, "-k", "signal"]);
+    let exact = preview(&[p, "-k", "signal", "--exact"]);
+    std::fs::remove_file(path).unwrap();
+    assert!(sampled.contains("sampled 65536 of 300001") && sampled.contains("max 0"));
+    assert!(exact.contains("max 9"));
+}
+
+#[test]
+fn invalid_input_returns_errors() {
+    for ext in ["csv", "parquet", "fits"] {
+        let path =
+            std::env::temp_dir().join(format!("scipeek-invalid-{}.{ext}", std::process::id()));
+        std::fs::write(&path, b"a,b\n1,2,3\n").unwrap();
+        let out = run(&[path.to_str().unwrap()]);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+    }
+}

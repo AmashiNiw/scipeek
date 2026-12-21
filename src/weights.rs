@@ -71,6 +71,7 @@ pub fn open(args: &Args, source: &Path) -> Result<Option<Array>> {
         (key, *info)
     };
     let raw = Raw {
+        blank: None,
         source: source.into(),
         container: Container::File,
         offset: start + info.data_offsets.0 as u64,

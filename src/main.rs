@@ -1,11 +1,14 @@
+mod fits;
 mod hdf;
 mod numpy;
 mod palette;
 mod plane;
 mod raw;
 mod stats;
+mod table;
 mod view;
 mod weights;
+mod zarr;
 use plane::Data;
 use stats::Stats;
 mod volume;
@@ -13,7 +16,7 @@ mod volume;
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
 };
 
@@ -25,16 +28,16 @@ struct Args {
     /// Preview a built-in wave interference pattern
     #[arg(long,conflicts_with_all=["file","list","key"])]
     demo: bool,
-    /// Select an array by name
+    /// Select an array, table column or FITS image
     #[arg(short, long, conflicts_with = "list")]
     key: Option<String>,
-    /// List available arrays
+    /// List arrays, columns or FITS images
     #[arg(short, long)]
     list: bool,
-    /// Maximum plot width
+    /// Maximum plot or table body width
     #[arg(long, value_parser=clap::value_parser!(u16).range(8..=512))]
     width: Option<u16>,
-    /// Maximum plot height in terminal rows
+    /// Maximum plot height or number of table rows
     #[arg(long, value_parser=clap::value_parser!(u16).range(2..=160))]
     height: Option<u16>,
     /// Axis to hold fixed for 3D or 4D arrays
@@ -64,6 +67,13 @@ struct Args {
     /// Heatmap colour map
     #[arg(long, value_enum, default_value = "ember", conflicts_with = "gray")]
     palette: palette::Palette,
+}
+
+impl Args {
+    fn use_color(&self) -> bool {
+        self.color
+            || (!self.plain && io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none())
+    }
 }
 
 struct Array {
@@ -101,46 +111,28 @@ fn dimensions(shape: &[usize]) -> String {
         .join(" × ")
 }
 
-fn number(x: f64) -> String {
-    if x == 0.0 {
-        return "0".to_string();
-    }
-    if !(0.001..1e6).contains(&x.abs()) {
-        format!("{x:.3e}")
-    } else {
-        format!("{x:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .into()
-    }
-}
-
 fn run(args: Args) -> Result<()> {
     let Some(source) = args.file.as_deref() else {
         return view::show(&args, &demo());
     };
-    let filename = source.to_string_lossy().to_ascii_lowercase();
-    if filename.ends_with(".safetensors") {
-        if let Some(a) = weights::open(&args, source)? {
-            view::show(&args, &a)?;
+    let filename = source
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let ext = filename.rsplit('.').next().unwrap_or_default();
+    let array = match ext {
+        "csv" | "parquet" | "pq" => table::open(&args, source, ext == "csv")?,
+        "zarr" => zarr::open(&args, source)?,
+        "fit" | "fits" | "fts" => fits::open(&args, source)?,
+        "safetensors" => weights::open(&args, source)?,
+        "h5" | "hdf5" | "h5ad" => hdf::open(&args, source)?,
+        _ if filename.ends_with(".nii") || filename.ends_with(".nii.gz") => {
+            Some(volume::open(&args, source)?)
         }
-        return Ok(());
-    }
-    if [".h5", ".hdf5", ".h5ad"]
-        .iter()
-        .any(|ext| filename.ends_with(ext))
-    {
-        if let Some(a) = hdf::open(&args, source)? {
-            view::show(&args, &a)?;
-        }
-        return Ok(());
-    }
-    if filename.ends_with(".nii") || filename.ends_with(".nii.gz") {
-        return view::show(&args, &volume::open(&args, source)?);
-    }
-    let Some(a) = numpy::open(&args, source)? else {
-        return Ok(());
+        _ => numpy::open(&args, source)?,
     };
+    let Some(a) = array else { return Ok(()) };
     view::show(&args, &a)
 }
 

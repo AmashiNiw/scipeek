@@ -3,9 +3,12 @@ name = "scipeek"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Preview scientific arrays in the terminal"
+description = "cat for scientific data. Preview tables, arrays and images in your terminal."
 repository = "https://github.com/AmashiNiw/scipeek"
-publish = false
+publish = ["crates-io"]
+readme = "README.md"
+keywords = ["terminal", "numpy", "hdf5", "parquet", "visualization"]
+categories = ["command-line-utilities", "science", "visualization"]
 
 [dependencies]
 anyhow = "1"
@@ -19,3 +22,7 @@ flate2 = "1"
 hdf5-reader = { version = "0.13", default-features = false }
 safetensors = "0.8"
 serde_json = "1"
+csv = "1"
+parquet = { version = "60", default-features = false, features = ["snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+zarrs = { version = "0.22", features = ["zlib"] }
+unicode-width = "0.2"

@@ -41,6 +41,7 @@ pub fn open(args: &Args, source: &std::path::Path) -> Result<Array> {
         (header.scl_slope as f64, header.scl_inter as f64)
     };
     let raw = Raw {
+        blank: None,
         source: source.into(),
         container: if gzip {
             Container::Gzip

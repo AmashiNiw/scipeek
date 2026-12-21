@@ -3,6 +3,8 @@ use hdf5_reader::{Dataset, SliceInfo, SliceInfoElem};
 
 pub enum Data {
     Memory(Vec<f64>),
+    Column(table::Column),
+    Zarr(Box<zarr::Grid>),
     Raw(raw::Raw),
     Hdf(Box<Dataset>),
     Sparse(Box<hdf::Sparse>),
@@ -132,7 +134,8 @@ impl Array {
                     |_, v| emit(v),
                 )?;
             }
-            Data::Hdf(ds) => {
+            Data::Column(column) => column.visit(r.x..r.x + r.w, |_, value| emit(value))?,
+            Data::Hdf(_) | Data::Zarr(_) => {
                 let w = r.w.min(65536);
                 let h = 65536 / w;
                 for y in (0..r.h).step_by(h) {
@@ -142,7 +145,16 @@ impl Array {
                             Band::all(r.y + y, h.min(r.h - y)),
                             Band::all(r.x + x, w.min(r.w - x)),
                         );
-                        for value in hdf::numeric(ds, &sel)? {
+                        let values = match &self.data {
+                            Data::Hdf(ds) => hdf::numeric(ds, &sel)?,
+                            Data::Zarr(grid) => grid.read(
+                                offsets(&self.shape, &sel, false, false)
+                                    .enumerate()
+                                    .collect(),
+                            )?,
+                            _ => unreachable!(),
+                        };
+                        for value in values {
                             emit(value)
                         }
                     }
@@ -187,7 +199,7 @@ impl Array {
         };
         let rows = r.h.min(limit);
         let cols = r.w.min(limit);
-        let mut values = if matches!(self.data, Data::Raw(_)) {
+        let mut values = if matches!(self.data, Data::Raw(_) | Data::Column(_) | Data::Zarr(_)) {
             vec![]
         } else {
             vec![0.; rows * cols]
@@ -201,6 +213,11 @@ impl Array {
                     (y.dest + i / x.count * y.pitch) * cols + x.dest + i % x.count * x.pitch
                 };
                 match &self.data {
+                    Data::Zarr(_) | Data::Column(_) => points.extend(
+                        offsets(&self.shape, &sel, false, false)
+                            .enumerate()
+                            .map(|(i, p)| (dest(i), p)),
+                    ),
                     Data::Raw(raw) => points.extend(
                         offsets(&self.shape, &sel, raw.fortran, false)
                             .enumerate()
@@ -225,8 +242,11 @@ impl Array {
                 }
             }
         }
-        if let Data::Raw(raw) = &self.data {
-            values = raw.read(points)?;
+        match &self.data {
+            Data::Raw(raw) => values = raw.read(points)?,
+            Data::Zarr(grid) => values = grid.read(points)?,
+            Data::Column(col) => values = col.read(points)?,
+            _ => {}
         }
         let stats = if exact && values.len() != r.w * r.h {
             let mut stats = Stats::default();

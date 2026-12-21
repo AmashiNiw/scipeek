@@ -91,6 +91,7 @@ fn read<R: Read>(
         _ => bail!("unsupported NumPy dtype {dtype}"),
     };
     let raw = Raw {
+        blank: None,
         source: source.into(),
         container,
         offset: len - reader.limit(),

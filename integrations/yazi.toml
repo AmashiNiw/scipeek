@@ -1,4 +1,5 @@
 [plugin]
 prepend_previewers = [
-  { url = "*.{npy,npz,h5,hdf5,h5ad,nii,nii.gz,safetensors}", run = "scipeek" },
+  { url = "*.{npy,npz,h5,hdf5,h5ad,nii,nii.gz,safetensors,csv,parquet,pq,fits,fit,fts}", run = "scipeek" },
+  { url = "*.zarr/", run = "scipeek" },
 ]

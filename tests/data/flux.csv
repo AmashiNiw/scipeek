@@ -1,0 +1,6 @@
+object,flux,note
+"A, B",1,"red
+giant"
+C,,missing
+D,5,"a ""quote"""
+E,3,ok

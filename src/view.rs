@@ -49,10 +49,7 @@ impl View {
         ensure!(slice < count, "slice out of range (length {count})");
         let frame = args.frame.unwrap_or(0);
         ensure!(frame < *d.get(3).unwrap_or(&1), "frame out of range");
-        let color = args.color
-            || (!args.plain
-                && io::stdout().is_terminal()
-                && std::env::var_os("NO_COLOR").is_none());
+        let color = args.use_color();
         let key = Key {
             axis,
             slice,
@@ -199,7 +196,11 @@ impl View {
         if !details.is_empty() {
             writeln!(out, "  {}", details.join("   ")).unwrap()
         }
-        writeln!(out, "  {s}").unwrap();
+        if args.exact {
+            writeln!(out, "  {s:#}").unwrap();
+        } else {
+            writeln!(out, "  {s}").unwrap();
+        }
         if let Some((x, y)) = self.cursor {
             let value = if reduced {
                 a.plane(
@@ -247,6 +248,7 @@ impl View {
             self.heatmap(&plane, width, height, &mut out);
         }
         if s.lo.is_finite() {
+            let [lo, _, hi] = s.labels(args.exact);
             let peak = *s.bins.iter().max().unwrap() as f64;
             let bars = s
                 .bins
@@ -256,13 +258,7 @@ impl View {
                 })
                 .iter()
                 .collect::<String>();
-            writeln!(
-                out,
-                "\n  {}  {bold}{bars}{reset}  {}",
-                number(s.lo),
-                number(s.hi)
-            )
-            .unwrap();
+            writeln!(out, "\n  {}  {bold}{bars}{reset}  {}", lo, hi).unwrap();
         }
         Ok(out)
     }

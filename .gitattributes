@@ -1,0 +1,4 @@
+tests/data/*.csv text eol=lf
+tests/data/*.fits binary
+tests/data/*.parquet binary
+tests/data/*.zarr/** -text

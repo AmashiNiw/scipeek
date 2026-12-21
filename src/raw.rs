@@ -22,6 +22,7 @@ pub struct Raw {
     pub kind: Kind,
     pub slope: f64,
     pub intercept: f64,
+    pub blank: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -146,7 +147,22 @@ impl Raw {
             if self.big {
                 bytes[..size].reverse();
             }
-            emit(out, self.kind.decode(bytes) * self.slope + self.intercept);
+            let value = self.kind.decode(bytes);
+            let missing = self.blank.is_some_and(|n| {
+                if matches!(self.kind, Kind::I64) {
+                    i64::from_le_bytes(bytes) == n
+                } else {
+                    value == n as f64
+                }
+            });
+            emit(
+                out,
+                if missing {
+                    f64::NAN
+                } else {
+                    value * self.slope + self.intercept
+                },
+            );
             pos = target + size as u64;
         }
         Ok(())
