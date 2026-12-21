@@ -2,9 +2,11 @@ mod hdf;
 mod numpy;
 mod plane;
 mod raw;
+mod stats;
 mod view;
 mod weights;
 use plane::Data;
+use stats::Stats;
 mod volume;
 
 use anyhow::{Context, Result, ensure};
@@ -55,6 +57,9 @@ struct Args {
     /// Use a grayscale heatmap
     #[arg(long)]
     gray: bool,
+    /// Scan every value in the visible window for statistics and histogram
+    #[arg(long)]
+    exact: bool,
 }
 
 struct Array {
@@ -90,31 +95,6 @@ fn dimensions(shape: &[usize]) -> String {
         .map(usize::to_string)
         .collect::<Vec<_>>()
         .join(" × ")
-}
-
-fn stats(data: &[f64]) -> String {
-    let (mut lo, mut hi, mut mean, mut n) = (f64::INFINITY, f64::NEG_INFINITY, 0., 0usize);
-    for &v in data.iter().filter(|v| v.is_finite()) {
-        n += 1;
-        lo = lo.min(v);
-        hi = hi.max(v);
-        let k = n as f64;
-        mean = if (v - mean).is_finite() {
-            mean + (v - mean) / k
-        } else {
-            mean * ((k - 1.) / k) + v / k
-        };
-    }
-    if n == 0 {
-        return format!("no finite values   nonfinite {}", data.len());
-    }
-    format!(
-        "min {}   mean {}   max {}   nonfinite {}",
-        number(lo),
-        number(mean),
-        number(hi),
-        data.len() - n
-    )
 }
 
 fn number(x: f64) -> String {
@@ -199,10 +179,14 @@ mod tests {
     #[test]
     fn skip_missing() {
         assert_eq!(
-            stats(&[1., f64::NAN, 3., f64::INFINITY]),
+            Stats::from_values(&[1., f64::NAN, 3., f64::INFINITY]).to_string(),
             "min 1   mean 2   max 3   nonfinite 2"
         );
-        assert!(stats(&[f64::NAN]).contains("no finite"));
+        assert!(
+            Stats::from_values(&[f64::NAN])
+                .to_string()
+                .contains("no finite")
+        );
     }
     #[test]
     fn dimensions_checked() {

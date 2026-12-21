@@ -45,30 +45,21 @@ impl View {
         let (cols, rows) = terminal::size().unwrap_or((82, 30));
         let width = args.width.unwrap_or(cols.saturating_sub(4).clamp(8, 100)) as usize;
         let height = args.height.unwrap_or(rows.saturating_sub(10).clamp(2, 32)) as usize;
-        let plane::Plane {
-            cols: nx,
-            rows: ny,
-            width: full_x,
-            height: full_y,
-            values,
-        } = a.plane(self.axis, self.slice, self.frame)?;
-        let (lo, hi) = values
-            .iter()
-            .filter(|x| x.is_finite())
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &x| {
-                (l.min(x), h.max(x))
-            });
-        let scale = |v: f64| -> f64 {
-            if !v.is_finite() {
-                f64::NAN
-            } else if lo == hi {
-                0.5
-            } else if (hi - lo).is_finite() {
-                (v - lo) / (hi - lo)
-            } else {
-                (v * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
-            }
-        };
+        let rect = a.bounds(self.axis);
+        let (full_x, full_y) = (rect.w, rect.h);
+        let plane = a.plane(
+            plane::Key {
+                rect,
+                axis: self.axis,
+                slice: self.slice,
+                frame: self.frame,
+            },
+            args.exact,
+        )?;
+        let (nx, ny) = (plane.cols, plane.rows);
+        let values = &plane.values;
+        let (lo, hi) = (plane.stats.lo, plane.stats.hi);
+        let scale = |v| plane.stats.scale(v);
         let mut out = String::new();
         let (bold, reset) = if self.color {
             ("\x1b[1;38;2;255;177;108m", "\x1b[0m")
@@ -97,7 +88,12 @@ impl View {
             }
             out.push('\n');
         }
-        if full_x != nx || full_y != ny {
+        if args.exact {
+            writeln!(out, "  exact statistics").unwrap();
+        }
+        if matches!(a.data, Data::Sparse(_)) && (full_x != nx || full_y != ny) {
+            writeln!(out, "  {ny} × {nx} block means").unwrap();
+        } else if full_x != nx || full_y != ny {
             writeln!(
                 out,
                 "  sampled {} of {} values",
@@ -106,7 +102,7 @@ impl View {
             )
             .unwrap();
         }
-        writeln!(out, "  {}\n", stats(&values)).unwrap();
+        writeln!(out, "  {}\n", plane.stats).unwrap();
         if ny == 1 {
             let trace = values
                 .chunks(nx.div_ceil(width))
@@ -129,11 +125,7 @@ impl View {
             for j in 0..h {
                 out.push_str(&" ".repeat(2 + width.saturating_sub(w) / 2));
                 for i in 0..w {
-                    let sample = |y: usize| {
-                        scale(
-                            values[((2 * y + 1) * ny / (4 * h)) * nx + (2 * i + 1) * nx / (2 * w)],
-                        )
-                    };
+                    let sample = |y| scale(block(&plane, i, y, w, 2 * h));
                     let t = sample(2 * j);
                     if self.color {
                         let paint = |t: f64| {
@@ -158,10 +150,7 @@ impl View {
             }
         }
         if lo.is_finite() {
-            let mut bins = [0usize; 24];
-            for t in values.iter().map(|&v| scale(v)).filter(|x| x.is_finite()) {
-                bins[((t * 24.) as usize).min(23)] += 1;
-            }
+            let bins = plane.stats.bins;
             let peak = *bins.iter().max().unwrap() as f64;
             let bars = bins
                 .map(|v| {
@@ -180,6 +169,23 @@ impl View {
         }
         Ok(out)
     }
+}
+
+// Average a footprint instead of repeatedly picking the same phase of a pattern.
+fn block(p: &plane::Plane, i: usize, j: usize, w: usize, h: usize) -> f64 {
+    let x = i * p.cols / w;
+    let y = j * p.rows / h;
+    let mut stats = Stats::default();
+    for row in y..((j + 1) * p.rows / h).max(y + 1) {
+        for col in x..((i + 1) * p.cols / w).max(x + 1) {
+            let v = p.values[row * p.cols + col];
+            if !v.is_finite() {
+                return f64::NAN;
+            }
+            stats.record(v, 1);
+        }
+    }
+    stats.mean()
 }
 
 fn rgb(t: f64) -> [u8; 3] {
@@ -287,17 +293,47 @@ mod tests {
             color: false,
         };
         assert_eq!(
-            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            a.plane(
+                plane::Key {
+                    axis: view.axis,
+                    slice: view.slice,
+                    frame: view.frame,
+                    rect: a.bounds(view.axis)
+                },
+                false
+            )
+            .unwrap()
+            .values,
             [13., 15., 17., 19., 21., 23.]
         );
         view.axis = 1;
         assert_eq!(
-            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            a.plane(
+                plane::Key {
+                    axis: view.axis,
+                    slice: view.slice,
+                    frame: view.frame,
+                    rect: a.bounds(view.axis)
+                },
+                false
+            )
+            .unwrap()
+            .values,
             [5., 7., 17., 19.]
         );
         view.axis = 2;
         assert_eq!(
-            a.plane(view.axis, view.slice, view.frame).unwrap().values,
+            a.plane(
+                plane::Key {
+                    axis: view.axis,
+                    slice: view.slice,
+                    frame: view.frame,
+                    rect: a.bounds(view.axis)
+                },
+                false
+            )
+            .unwrap()
+            .values,
             [3., 7., 11., 15., 19., 23.]
         );
     }

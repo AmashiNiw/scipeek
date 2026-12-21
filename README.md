@@ -80,39 +80,42 @@ Merge [these preview rules](integrations/yazi.toml) into the existing
 `[plugin]` section of `yazi.toml`, then restart Yazi. Tested with Yazi 26.9.1.
 For fzf, try `fzf --preview 'scipeek --color --width 55 --height 20 -- {}'`.
 
-## Large files
+## Preview or exact statistics?
 
-Preview a slice without loading the entire array.
-
-```sh
-scipeek cube.npy --axis 0 --slice 1023
-scipeek series.nii --frame 75
-scipeek experiment.h5 --key /signals --slice 4
-```
-
-SciPeek reads every value in a dense plane up to 262,144 elements. For
-larger planes it selects a regular grid of up to 512 × 512 points, or up
-to 65,536 points for a trace. The header shows the sample size.
+For a quick look, run `scipeek embeddings.npy`. When a dense window exceeds
+262,144 values, SciPeek samples adjacent pairs across the window. This helps
+avoid a regular stride picking only one colour of a checkerboard.
 
 ```text
-  sampled 262144 of 67108864 values
+  sampled 262144 of 1048576 values
+  min 0   mean 0.5   max 1   nonfinite 0
 ```
 
-When this line appears, **all statistics, including the nonfinite count,
-apply only to the sample**. A regular grid can miss outliers or repeat the
-same part of a periodic signal. Use the source data for exact analysis.
+**Use `--exact` to check for rare outliers or missing values.** It scans
+every element of the visible window for the minimum, maximum, mean,
+nonfinite count and histogram. The graphic still fits the terminal.
+Exact scans can require two
+additional passes, including decompression.
 
-| Format | How the preview reads data |
-| --- | --- |
-| `.npy`, `.nii` | Seeks to the selected values in file order. |
-| `.npz`, `.nii.gz` | Decompresses forward to the selected values. Each redraw starts a new pass. Use uncompressed files for frequent navigation. |
-| Dense HDF5 and AnnData | Requests the selected region and stride. Compressed chunks may still need full decoding. |
-| Sparse AnnData | Processes CSR or CSC vectors in batches of 65,536 entries. Large matrices use up to 512 × 512 block means, including implicit zeros. Statistics describe those means. |
+- Without `--exact`, statistics describe the preview. Sampling can miss
+  rare values. NaN and infinity are counted separately from finite values
+  and marked in cyan or with `?` in plain heatmaps.
+- Sparse previews use block averages including implicit zeros. Exact
+  statistics include those zeros and require sorted CSR or CSC indices.
+- Heatmaps average values within each screen cell. A 1D array shows a peak trace.
+- Set `--width 60 --height 18` to bound the plot. Use `--plain` for logs
+  and `--color` for true colour in a pipe. SciPeek respects `NO_COLOR`.
 
-Memory also depends on archive metadata, HDF5 indexes and compression.
-SciPeek sets a 64 MiB HDF5 chunk limit. Dense arrays support up to four
-dimensions. Values are displayed as 64-bit floats, so integers above 2⁵³
-can lose precision. Use trusted files.
+## Large files
+
+SciPeek seeks directly in NumPy, NIfTI and SafeTensors files. For archives
+and gzip streams, uncached windows require forward decompression. HDF5
+reads selected regions. Sparse vectors are processed in batches of 65,536.
+
+Dense inputs support up to four dimensions. SafeTensors supports booleans,
+8–64 bit integers, F16, BF16, F32 and F64. Integer values above 2⁵³ can
+lose precision when converted to 64-bit floats. HDF5 chunks are limited to
+64 MiB and SafeTensors headers to 100 MB. Use trusted files.
 
 ## Development
 

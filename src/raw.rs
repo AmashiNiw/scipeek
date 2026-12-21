@@ -1,6 +1,6 @@
 use super::*;
 use flate2::read::MultiGzDecoder;
-use hdf5_reader::SliceInfo;
+
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
@@ -92,25 +92,36 @@ impl Raw {
         Ok(())
     }
 
-    pub fn read(&self, shape: &[usize], selection: &SliceInfo) -> Result<Vec<f64>> {
-        let mut points: Vec<_> = plane::offsets(shape, selection, self.fortran)
-            .enumerate()
-            .collect();
-        // Reading in file order also allows a single forward pass over compressed members.
-        if self.fortran {
-            points.sort_unstable_by_key(|&(_, index)| index);
-        }
+    pub fn read(&self, mut points: Vec<(usize, usize)>) -> Result<Vec<f64>> {
+        // Sort all the sample bands together. Compressed members only need one forward pass.
+        points.sort_unstable_by_key(|&(_, offset)| offset);
+        let mut values = vec![0.; points.len()];
+        self.visit(points.into_iter(), |i, v| values[i] = v)?;
+        Ok(values)
+    }
+
+    pub fn visit(
+        &self,
+        points: impl Iterator<Item = (usize, usize)>,
+        mut emit: impl FnMut(usize, f64),
+    ) -> Result<()> {
         let file = File::open(&self.source)?;
         match &self.container {
-            Container::File => self.gather(BufReader::new(file), &points, |r, gap| {
-                r.seek_relative(gap as i64)
-            }),
-            Container::Gzip => {
-                self.gather(BufReader::new(MultiGzDecoder::new(file)), &points, skip)
-            }
+            Container::File => self.gather(
+                BufReader::new(file),
+                points,
+                |r, gap| r.seek_relative(gap as i64),
+                &mut emit,
+            ),
+            Container::Gzip => self.gather(
+                BufReader::new(MultiGzDecoder::new(file)),
+                points,
+                skip,
+                &mut emit,
+            ),
             Container::Zip(key) => {
                 let mut zip = ZipArchive::new(BufReader::new(file))?;
-                self.gather(BufReader::new(zip.by_name(key)?), &points, skip)
+                self.gather(BufReader::new(zip.by_name(key)?), points, skip, &mut emit)
             }
         }
     }
@@ -118,14 +129,15 @@ impl Raw {
     fn gather<R: Read>(
         &self,
         mut stream: R,
-        points: &[(usize, usize)],
+        points: impl Iterator<Item = (usize, usize)>,
         advance: impl Fn(&mut R, u64) -> io::Result<()>,
-    ) -> Result<Vec<f64>> {
-        let mut values = vec![0.; points.len()];
+        emit: &mut impl FnMut(usize, f64),
+    ) -> Result<()> {
         let size = self.kind.size();
         let mut pos = 0;
-        for &(out, index) in points {
+        for (out, index) in points {
             let target = self.offset + (index * size) as u64;
+            ensure!(target >= pos, "unordered byte offsets");
             if target > pos {
                 advance(&mut stream, target - pos)?;
             }
@@ -134,10 +146,10 @@ impl Raw {
             if self.big {
                 bytes[..size].reverse();
             }
-            values[out] = self.kind.decode(bytes) * self.slope + self.intercept;
+            emit(out, self.kind.decode(bytes) * self.slope + self.intercept);
             pos = target + size as u64;
         }
-        Ok(values)
+        Ok(())
     }
 }
 
