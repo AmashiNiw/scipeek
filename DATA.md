@@ -26,6 +26,22 @@ scipeek gas.zarr -s 14 -i
 Press **q** to leave each interactive view. In the last view, use **→**
 to step through the channels.
 
+## Wave demo
+
+The [wave recording](docs/waves.gif) shows two simulated sources. The
+[generator](examples/waves.py) writes a single plane to NPY and the full
+amplitude and squared amplitude to NPZ and HDF5. In a fresh Python
+environment, run these commands from the repository root.
+
+```sh
+python -m pip install numpy h5py
+python examples/waves.py
+cd waves
+scipeek wave.npy -i
+scipeek waves.npz -k power -s 0 -i
+scipeek waves.h5 -k /run/amplitude -s 0 -i
+```
+
 ## Array demo
 
 The [array recording](docs/arrays.gif) shows three files. The source
@@ -54,6 +70,11 @@ Montreal Neurological Institute, McGill University.
 by 10x Genomics, Cell Ranger 1.1.0, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The [preparation script](examples/pbmc.py) normalises and log-transforms
 counts, selects 54 cells and 80 variable genes and orders them by similarity.
+
+The [volume](docs/volume.gif), [checkpoint](docs/checkpoint.gif) and
+[expression](docs/cells.gif) clips use the same sources as the array demo.
+The [table](docs/tables.gif) and [channel](docs/channels.gif) clips use
+the galaxy simulation.
 
 ## Colour maps
 

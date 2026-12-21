@@ -10,18 +10,18 @@ scipeek spectrum.parquet -k flux  # Plot one column
 scipeek galaxy.fits -i            # Zoom in and inspect pixels
 ```
 
-![SciPeek zooms into a simulated galaxy, plots a Parquet column, prints CSV peaks and steps through a Zarr cube](docs/preview.gif)
+![SciPeek zooms into a simulated galaxy, plots a Parquet column, prints CSV peaks and steps through a Zarr cube](https://raw.githubusercontent.com/AmashiNiw/scipeek/main/docs/preview.gif)
 
 The two peaks in the spectrum come from opposite sides of the rotating
 disk. Watch the bright region move across the galaxy as the Zarr slice
-changes from channel 14 to 64. [Recreate the demo](DATA.md#galaxy-demo).
+changes from channel 14 to 64. [Recreate the demo](https://github.com/AmashiNiw/scipeek/blob/main/DATA.md#galaxy-demo).
 
 ## Quick start
 
-From a checkout with Rust and a C/C++ toolchain installed, run
+With Rust and a C/C++ toolchain installed, run
 
 ```sh
-cargo install --path . --locked
+cargo install scipeek --locked
 scipeek --demo -i
 ```
 
@@ -29,15 +29,32 @@ The built-in wave demo runs offline. Press **+** to zoom, **i** to inspect a
 value and **h j k l** to move. Press **q** to quit. SciPeek runs without
 Python or a system HDF5 installation.
 
+To build from a checkout, use `cargo install --path . --locked`.
+
+## Examples
+
+[Follow the examples with the included data](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md). Each section
+pairs a terminal recording with commands and expected results.
+
+| Task | Walkthrough |
+| --- | --- |
+| Find missing values and plot a column | [CSV and Parquet](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#tables) |
+| Compare arrays saved in different containers | [NumPy and HDF5](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#arrays) |
+| Select an image extension or a velocity channel | [FITS and Zarr](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#fits-and-zarr) |
+| Compare slices at two time points | [NIfTI](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#nifti) |
+| Inspect a layer and its bias | [SafeTensors](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#safetensors) |
+| Compare sparse expression matrices | [AnnData](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#anndata) |
+| Check a sample against a full scan | [Large files](https://github.com/AmashiNiw/scipeek/blob/main/docs/examples.md#large-files) |
+
 ## Open a file
 
-Use `--list` to see what’s inside a file and `-k` to pick a column, array or
+For tables and containers, use `--list` to see what’s inside and `-k` to pick a column, array or
 image. Add `-i` to explore it interactively.
 
 ```sh
 scipeek observations.csv -k temperature --exact
 scipeek run.zarr --list
-scipeek run.zarr -k /raw/map --slice 3 -i
+scipeek run.zarr -k /raw/map --slice 1 -i
 scipeek exposure.fits -k SCI --gray
 scipeek embeddings.npy
 scipeek weights.safetensors -k layer.weight -i
@@ -46,7 +63,7 @@ scipeek cells.h5ad --palette viridis -i
 scipeek volume.nii.gz --gray -i
 ```
 
-[Watch the array demo](docs/arrays.gif) for model weights, volume slices
+[Watch the array demo](https://raw.githubusercontent.com/AmashiNiw/scipeek/main/docs/arrays.gif) for model weights, volume slices
 and single-cell expression.
 
 | Format | Default view |
@@ -129,7 +146,7 @@ decompression.
 
 ## Yazi
 
-The [preview plugin](integrations/scipeek.yazi/main.lua) runs SciPeek on the
+The [preview plugin](https://github.com/AmashiNiw/scipeek/blob/main/integrations/scipeek.yazi/main.lua) runs SciPeek on the
 highlighted file. With SciPeek on your PATH, copy the plugin from this
 checkout into your Yazi configuration directory. On macOS and Linux, run
 
@@ -139,7 +156,7 @@ mkdir -p "$config/plugins"
 cp -R integrations/scipeek.yazi "$config/plugins/"
 ```
 
-Merge [these preview rules](integrations/yazi.toml) into the existing
+Merge [these preview rules](https://github.com/AmashiNiw/scipeek/blob/main/integrations/yazi.toml) into the existing
 `[plugin]` section of `yazi.toml`, then restart Yazi.
 For fzf, try `fzf --preview 'scipeek --color --width 55 --height 20 -- {}'`.
 
@@ -171,4 +188,4 @@ The GitHub Actions workflow runs these checks on Linux, macOS and Windows.
 
 ## Licence
 
-[MIT](LICENSE) · [Demo data and credits](DATA.md)
+[MIT](https://github.com/AmashiNiw/scipeek/blob/main/LICENSE) · [Demo data and credits](https://github.com/AmashiNiw/scipeek/blob/main/DATA.md)
