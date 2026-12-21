@@ -35,6 +35,7 @@ pub enum Kind {
     I32,
     U64,
     I64,
+    BF16,
     F16,
     F32,
     F64,
@@ -45,7 +46,7 @@ impl Kind {
         use Kind::*;
         match self {
             Bool | U8 | I8 => 1,
-            U16 | I16 | F16 => 2,
+            U16 | I16 | BF16 | F16 => 2,
             U32 | I32 | F32 => 4,
             U64 | I64 | F64 => 8,
         }
@@ -69,6 +70,7 @@ impl Kind {
             I64 => scalar!(i64),
             F32 => scalar!(f32),
             F64 => f64::from_le_bytes(b),
+            BF16 => half::bf16::from_le_bytes([b[0], b[1]]).to_f64(),
             F16 => half::f16::from_le_bytes([b[0], b[1]]).to_f64(),
         }
     }

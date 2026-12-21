@@ -121,3 +121,16 @@ fn sparse_row_spans_batches() {
     assert!(text.contains("block means"));
     assert!(text.contains("min 1   mean 1   max 1"));
 }
+
+#[test]
+fn weights_and_bfloat() {
+    let p = "tests/data/weights.safetensors";
+    let list = run(&[p, "--list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("layer.weight   BF16   2 × 3"));
+    let selected = run(&[p]);
+    assert!(String::from_utf8_lossy(&selected.stdout).contains("min 0   mean 2.5   max 5"));
+    let bias = run(&[p, "-k", "bias"]);
+    assert!(String::from_utf8_lossy(&bias.stdout).contains("min -1   mean 0   max 1"));
+    assert!(!run(&[p, "-k", "missing"]).status.success());
+    assert!(!run(&["tests/data/broken.safetensors"]).status.success());
+}

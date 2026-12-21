@@ -3,6 +3,7 @@ mod numpy;
 mod plane;
 mod raw;
 mod view;
+mod weights;
 use plane::Data;
 mod volume;
 
@@ -135,6 +136,12 @@ fn run(args: Args) -> Result<()> {
         return view::show(&args, &demo());
     };
     let filename = source.to_string_lossy().to_ascii_lowercase();
+    if filename.ends_with(".safetensors") {
+        if let Some(a) = weights::open(&args, source)? {
+            view::show(&args, &a)?;
+        }
+        return Ok(());
+    }
     if [".h5", ".hdf5", ".h5ad"]
         .iter()
         .any(|ext| filename.ends_with(ext))
