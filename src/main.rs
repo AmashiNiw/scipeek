@@ -1,4 +1,5 @@
 mod numpy;
+mod view;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -17,6 +18,30 @@ struct Args {
     /// List available arrays
     #[arg(short, long)]
     list: bool,
+    /// Maximum plot width
+    #[arg(long, value_parser=clap::value_parser!(u16).range(8..=512))]
+    width: Option<u16>,
+    /// Maximum plot height in terminal rows
+    #[arg(long, value_parser=clap::value_parser!(u16).range(2..=160))]
+    height: Option<u16>,
+    /// Axis to hold fixed for 3D or 4D arrays
+    #[arg(long)]
+    axis: Option<usize>,
+    /// Zero-based slice (defaults to the middle)
+    #[arg(short, long)]
+    slice: Option<usize>,
+    /// Index on the last axis of a 4D array
+    #[arg(long)]
+    frame: Option<usize>,
+    /// Force true color even when output is redirected
+    #[arg(long, conflicts_with = "plain")]
+    color: bool,
+    /// Render without ANSI escapes
+    #[arg(long)]
+    plain: bool,
+    /// Browse slices using arrows, a and [ ]
+    #[arg(short, long, conflicts_with = "list")]
+    interactive: bool,
 }
 
 struct Array {
@@ -96,16 +121,7 @@ fn run(args: Args) -> Result<()> {
     let Some(a) = numpy::open(&args)? else {
         return Ok(());
     };
-    let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "{}   {}   {}",
-        clean(&a.name),
-        a.dtype,
-        dimensions(&a.shape)
-    )?;
-    writeln!(out, "{}", stats(&a.values))?;
-    Ok(())
+    view::show(&args, &a)
 }
 
 fn main() {
