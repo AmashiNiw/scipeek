@@ -1,19 +1,39 @@
 use super::*;
-use crossterm::terminal;
-use std::fmt::Write as _;
-use std::io::IsTerminal;
+use crate::{
+    palette::Palette,
+    plane::{Key, Plane, Rect},
+};
+use crossterm::{event::KeyCode, terminal};
+use std::{collections::VecDeque, fmt::Write as _, io::IsTerminal, rc::Rc};
+
+#[derive(Default)]
+struct Cache(VecDeque<(Key, Rc<Plane>)>);
+impl Cache {
+    fn get(&mut self, a: &Array, key: Key, exact: bool) -> Result<Rc<Plane>> {
+        // One session has a fixed array and accuracy setting. Recolour and
+        // resize can reuse the same data, as can returning to a previous slice.
+        let data = if let Some(i) = self.0.iter().position(|(k, _)| *k == key) {
+            self.0.remove(i).unwrap().1
+        } else {
+            Rc::new(a.plane(key, exact)?)
+        };
+        self.0.push_front((key, data.clone()));
+        self.0.truncate(4);
+        Ok(data)
+    }
+}
 
 struct View {
-    axis: usize,
-    slice: usize,
-    frame: usize,
+    key: Key,
+    palette: Palette,
     color: bool,
+    cursor: Option<(usize, usize)>,
+    cache: Cache,
 }
 
 impl View {
     fn new(args: &Args, a: &Array) -> Result<Self> {
         let d = &a.shape;
-        ensure!(d.len() <= 4, "preview supports up to four dimensions");
         ensure!(
             d.len() >= 3 || (args.axis.is_none() && args.slice.is_none()),
             "slicing needs at least three axes"
@@ -33,39 +53,109 @@ impl View {
             || (!args.plain
                 && io::stdout().is_terminal()
                 && std::env::var_os("NO_COLOR").is_none());
-        Ok(Self {
+        let key = Key {
             axis,
             slice,
             frame,
+            rect: a.bounds(axis),
+        };
+        Ok(Self {
+            key,
             color,
+            palette: if args.gray {
+                Palette::Gray
+            } else {
+                args.palette
+            },
+            cursor: None,
+            cache: Cache::default(),
         })
     }
 
-    fn render(&self, a: &Array, args: &Args) -> Result<String> {
+    fn handle(&mut self, a: &Array, code: KeyCode) {
+        use KeyCode::*;
+        let key = &mut self.key;
+        let bounds = a.bounds(key.axis);
+        let r = &mut key.rect;
+        let center = (r.x + r.w / 2, r.y + r.h / 2);
+        match code {
+            Char('p') => self.palette = self.palette.next(),
+            Char('i') => {
+                self.cursor = if self.cursor.is_some() {
+                    None
+                } else {
+                    Some(center)
+                }
+            }
+            Char('0') => {
+                *r = bounds;
+                self.cursor = None;
+            }
+            Char('+' | '=' | '-') => {
+                let (cx, cy) = self.cursor.unwrap_or(center);
+                let resize = |v: usize, max: usize| {
+                    if code == Char('-') {
+                        v.saturating_mul(2).min(max)
+                    } else {
+                        v.div_ceil(2)
+                    }
+                };
+                r.w = resize(r.w, bounds.w);
+                r.h = resize(r.h, bounds.h);
+                r.x = cx.saturating_sub(r.w / 2).min(bounds.w - r.w);
+                r.y = cy.saturating_sub(r.h / 2).min(bounds.h - r.h);
+            }
+            Char(c @ ('h' | 'j' | 'k' | 'l')) => {
+                let dx = match c {
+                    'h' => -1,
+                    'l' => 1,
+                    _ => 0,
+                };
+                let dy = match c {
+                    'k' => -1,
+                    'j' => 1,
+                    _ => 0,
+                };
+                if let Some((x, y)) = &mut self.cursor {
+                    *x = x.saturating_add_signed(dx).min(bounds.w - 1);
+                    *y = y.saturating_add_signed(dy).min(bounds.h - 1);
+                    r.x = r.x.clamp((*x + 1).saturating_sub(r.w), *x);
+                    r.y = r.y.clamp((*y + 1).saturating_sub(r.h), *y);
+                } else {
+                    r.x =
+                        r.x.saturating_add_signed(dx * r.w.div_ceil(4) as isize)
+                            .min(bounds.w - r.w);
+                    r.y =
+                        r.y.saturating_add_signed(dy * r.h.div_ceil(4) as isize)
+                            .min(bounds.h - r.h);
+                }
+            }
+            Left if a.shape.len() >= 3 => key.slice = key.slice.saturating_sub(1),
+            Right if a.shape.len() >= 3 => key.slice = (key.slice + 1).min(a.shape[key.axis] - 1),
+            Char('a') if a.shape.len() >= 3 => {
+                key.axis = (key.axis + 1) % 3;
+                key.slice = a.shape[key.axis] / 2;
+                *r = a.bounds(key.axis);
+                self.cursor = None;
+            }
+            Char('[') => key.frame = key.frame.saturating_sub(1),
+            Char(']') => key.frame = (key.frame + 1).min(a.shape.get(3).copied().unwrap_or(1) - 1),
+            _ => {}
+        }
+    }
+
+    fn render(&mut self, a: &Array, args: &Args) -> Result<String> {
         let (cols, rows) = terminal::size().unwrap_or((82, 30));
         let width = args.width.unwrap_or(cols.saturating_sub(4).clamp(8, 100)) as usize;
-        let height = args.height.unwrap_or(rows.saturating_sub(10).clamp(2, 32)) as usize;
-        let rect = a.bounds(self.axis);
-        let (full_x, full_y) = (rect.w, rect.h);
-        let plane = a.plane(
-            plane::Key {
-                rect,
-                axis: self.axis,
-                slice: self.slice,
-                frame: self.frame,
-            },
-            args.exact,
-        )?;
-        let (nx, ny) = (plane.cols, plane.rows);
-        let values = &plane.values;
-        let (lo, hi) = (plane.stats.lo, plane.stats.hi);
-        let scale = |v| plane.stats.scale(v);
-        let mut out = String::new();
+        let height = args.height.unwrap_or(rows.saturating_sub(11).clamp(2, 32)) as usize;
+        let plane = self.cache.get(a, self.key, args.exact)?;
+        let s = &plane.stats;
         let (bold, reset) = if self.color {
             ("\x1b[1;38;2;255;177;108m", "\x1b[0m")
         } else {
             ("", "")
         };
+        let mut out = String::new();
         writeln!(
             out,
             "  {bold}{}{reset}    {}    {}",
@@ -74,42 +164,77 @@ impl View {
             dimensions(&a.shape)
         )
         .unwrap();
+        let key = self.key;
+        let r = key.rect;
+        let mut details = vec![];
         if a.shape.len() >= 3 {
-            write!(
-                out,
-                "  axis {}   slice {} / {}",
-                self.axis,
-                self.slice,
-                a.shape[self.axis] - 1
-            )
-            .unwrap();
+            details.push(format!(
+                "axis {}   slice {} / {}",
+                key.axis,
+                key.slice,
+                a.shape[key.axis] - 1
+            ));
             if a.shape.len() == 4 {
-                write!(out, "   frame {} / {}", self.frame, a.shape[3] - 1).unwrap();
+                details.push(format!("frame {} / {}", key.frame, a.shape[3] - 1));
             }
-            out.push('\n');
+        }
+        if r != a.bounds(key.axis) {
+            details.push(format!("window {} × {} at {},{}", r.w, r.h, r.x, r.y));
+        }
+        let reduced = r.w * r.h != plane.values.len();
+        if reduced {
+            if matches!(a.data, Data::Sparse(_)) {
+                details.push(format!("{} × {} block means", plane.rows, plane.cols));
+            } else {
+                details.push(format!(
+                    "sampled {} of {} values",
+                    plane.values.len(),
+                    r.w * r.h
+                ));
+            }
         }
         if args.exact {
-            writeln!(out, "  exact statistics").unwrap();
+            details.push("exact statistics".into())
         }
-        if matches!(a.data, Data::Sparse(_)) && (full_x != nx || full_y != ny) {
-            writeln!(out, "  {ny} × {nx} block means").unwrap();
-        } else if full_x != nx || full_y != ny {
-            writeln!(
-                out,
-                "  sampled {} of {} values",
-                values.len(),
-                full_x * full_y
-            )
-            .unwrap();
+        if !details.is_empty() {
+            writeln!(out, "  {}", details.join("   ")).unwrap()
         }
-        writeln!(out, "  {}\n", plane.stats).unwrap();
-        if ny == 1 {
-            let trace = values
-                .chunks(nx.div_ceil(width))
+        writeln!(out, "  {s}").unwrap();
+        if let Some((x, y)) = self.cursor {
+            let value = if reduced {
+                a.plane(
+                    Key {
+                        rect: Rect { x, y, w: 1, h: 1 },
+                        ..key
+                    },
+                    false,
+                )?
+                .values[0]
+            } else {
+                plane.values[(y - r.y) * plane.cols + (x - r.x)]
+            };
+            let label = if a.volume {
+                format!(
+                    "voxel axes in plane [{x}, {}]",
+                    a.bounds(key.axis).h - 1 - y
+                )
+            } else if a.shape.len() < 2 {
+                format!("index {x}")
+            } else {
+                format!("row {y}   column {x}")
+            };
+            writeln!(out, "  {bold}{label}   value {value}{reset}").unwrap();
+        } else {
+            out.push('\n')
+        }
+        if plane.rows == 1 || plane.cols == 1 {
+            let trace = plane
+                .values
+                .chunks(plane.values.len().div_ceil(width))
                 .map(|chunk| {
                     let v = chunk
                         .iter()
-                        .map(|&x| scale(x))
+                        .map(|&x| s.scale(x))
                         .filter(|v| v.is_finite())
                         .reduce(f64::max);
                     v.map_or('·', |x| {
@@ -119,40 +244,12 @@ impl View {
                 .collect::<String>();
             writeln!(out, "  {bold}{trace}{reset}").unwrap();
         } else {
-            let ratio = (width as f64 / full_x as f64).min((height * 2) as f64 / full_y as f64);
-            let w = ((full_x as f64 * ratio).round() as usize).max(1);
-            let h = ((full_y as f64 * ratio / 2.).round() as usize).max(1);
-            for j in 0..h {
-                out.push_str(&" ".repeat(2 + width.saturating_sub(w) / 2));
-                for i in 0..w {
-                    let sample = |y| scale(block(&plane, i, y, w, 2 * h));
-                    let t = sample(2 * j);
-                    if self.color {
-                        let paint = |t: f64| {
-                            if args.gray && t.is_finite() {
-                                [(t.clamp(0., 1.) * 255.).round() as u8; 3]
-                            } else {
-                                rgb(t)
-                            }
-                        };
-                        let [r, g, b] = paint(t);
-                        let [u, v, z] = paint(sample(2 * j + 1));
-                        write!(out, "\x1b[38;2;{r};{g};{b};48;2;{u};{v};{z}m▀").unwrap();
-                    } else {
-                        out.push(if t.is_finite() {
-                            b" .:-=+*#%@"[(9. * t).round() as usize] as char
-                        } else {
-                            '?'
-                        });
-                    }
-                }
-                writeln!(out, "{reset}").unwrap();
-            }
+            self.heatmap(&plane, width, height, &mut out);
         }
-        if lo.is_finite() {
-            let bins = plane.stats.bins;
-            let peak = *bins.iter().max().unwrap() as f64;
-            let bars = bins
+        if s.lo.is_finite() {
+            let peak = *s.bins.iter().max().unwrap() as f64;
+            let bars = s
+                .bins
                 .map(|v| {
                     [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
                         [(8. * v as f64 / peak).ceil() as usize]
@@ -162,17 +259,60 @@ impl View {
             writeln!(
                 out,
                 "\n  {}  {bold}{bars}{reset}  {}",
-                number(lo),
-                number(hi)
+                number(s.lo),
+                number(s.hi)
             )
             .unwrap();
         }
         Ok(out)
     }
+
+    fn heatmap(&self, p: &Plane, width: usize, height: usize, out: &mut String) {
+        let r = self.key.rect;
+        let ratio = (width as f64 / r.w as f64).min((height * 2) as f64 / r.h as f64);
+        // Keep narrow matrices legible. Preserve square pixels for normal aspect ratios.
+        let w = ((r.w as f64 * ratio).round() as usize).clamp(width.min(12), width);
+        let h = ((r.h as f64 * ratio / 2.).round() as usize).clamp(height.min(4), height);
+        let lines = if self.color { 2 * h } else { h };
+        let marker = self.cursor.map(|(x, y)| {
+            (
+                ((x - r.x) as u128 * w as u128 / r.w as u128) as usize,
+                ((y - r.y) as u128 * h as u128 / r.h as u128) as usize,
+            )
+        });
+        for j in 0..h {
+            out.push_str(&" ".repeat(2 + (width - w) / 2));
+            for i in 0..w {
+                let sample = |line: usize| p.stats.scale(block(p, i, line, w, lines));
+                if marker == Some((i, j)) {
+                    out.push_str(if self.color {
+                        "\x1b[30;107m+\x1b[0m"
+                    } else {
+                        "+"
+                    });
+                } else if self.color {
+                    let [r, g, b] = self.palette.rgb(sample(2 * j));
+                    let [u, v, z] = self.palette.rgb(sample(2 * j + 1));
+                    write!(out, "\x1b[38;2;{r};{g};{b};48;2;{u};{v};{z}m▀").unwrap();
+                } else {
+                    let t = sample(j);
+                    out.push(if t.is_finite() {
+                        b" .:-=+*#%@"[(9. * t).round() as usize] as char
+                    } else {
+                        '?'
+                    });
+                }
+            }
+            if self.color {
+                out.push_str("\x1b[0m")
+            }
+            out.push('\n');
+        }
+    }
 }
 
 // Average a footprint instead of repeatedly picking the same phase of a pattern.
-fn block(p: &plane::Plane, i: usize, j: usize, w: usize, h: usize) -> f64 {
+fn block(p: &Plane, i: usize, j: usize, w: usize, h: usize) -> f64 {
     let x = i * p.cols / w;
     let y = j * p.rows / h;
     let mut stats = Stats::default();
@@ -188,31 +328,14 @@ fn block(p: &plane::Plane, i: usize, j: usize, w: usize, h: usize) -> f64 {
     stats.mean()
 }
 
-fn rgb(t: f64) -> [u8; 3] {
-    if !t.is_finite() {
-        return [50, 220, 210];
-    }
-    let stops = [
-        [20., 17., 31.],
-        [65., 45., 114.],
-        [150., 61., 129.],
-        [241., 105., 83.],
-        [255., 232., 159.],
-    ];
-    let u = t.clamp(0., 1.) * 4.;
-    let i = (u as usize).min(3);
-    std::array::from_fn(|k| (stops[i][k] + (u - i as f64) * (stops[i + 1][k] - stops[i][k])) as u8)
-}
-
 pub fn show(args: &Args, a: &Array) -> Result<()> {
-    let view = View::new(args, a)?;
+    let mut view = View::new(args, a)?;
     if args.interactive {
         return browse(view, args, a);
     }
     write!(io::stdout(), "{}", view.render(a, args)?)?;
     Ok(())
 }
-
 struct Session;
 impl Drop for Session {
     fn drop(&mut self) {
@@ -229,44 +352,49 @@ impl Drop for Session {
 fn browse(mut view: View, args: &Args, a: &Array) -> Result<()> {
     use crossterm::{
         cursor,
-        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+        event::{self, Event, KeyEventKind, KeyModifiers},
     };
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "interactive mode requires a terminal"
     );
-    ensure!(a.shape.len() >= 3, "interactive mode needs 3D or 4D data");
     terminal::enable_raw_mode()?;
     let _session = Session;
     let mut out = io::stdout();
     crossterm::execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
     loop {
+        let text = view.render(a, args)?;
         crossterm::queue!(
             out,
             cursor::MoveTo(0, 0),
             terminal::Clear(terminal::ClearType::All)
         )?;
+        let actions = if view.cursor.is_some() {
+            "hjkl move"
+        } else {
+            "hjkl pan"
+        };
+        let nav = if a.shape.len() >= 3 {
+            "← → slice   a axis   "
+        } else {
+            ""
+        };
+        let frames = if a.shape.len() == 4 {
+            "[ ] frame   "
+        } else {
+            ""
+        };
         write!(
             out,
-            "{}\r\n  ← → slice    a axis    [ ] frame    q quit",
-            view.render(a, args)?.replace('\n', "\r\n")
+            "{}\r\n  {nav}{frames}± zoom   {actions}   i inspect   p map   q quit",
+            text.replace('\n', "\r\n")
         )?;
         out.flush()?;
         match event::read()? {
             Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                 KeyCode::Esc | KeyCode::Char('q') => break,
                 KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
-                KeyCode::Left => view.slice = view.slice.saturating_sub(1),
-                KeyCode::Right => view.slice = (view.slice + 1).min(a.shape[view.axis] - 1),
-                KeyCode::Char('a') => {
-                    view.axis = (view.axis + 1) % 3;
-                    view.slice = a.shape[view.axis] / 2;
-                }
-                KeyCode::Char('[') => view.frame = view.frame.saturating_sub(1),
-                KeyCode::Char(']') => {
-                    view.frame = (view.frame + 1).min(a.shape.get(3).copied().unwrap_or(1) - 1)
-                }
-                _ => {}
+                code => view.handle(a, code),
             },
             Event::Resize(..) => {}
             _ => continue,
@@ -274,72 +402,116 @@ fn browse(mut view: View, args: &Args, a: &Array) -> Result<()> {
     }
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn frames_and_axes() {
-        let a = Array {
+    use KeyCode::*;
+
+    fn array() -> Array {
+        Array {
+            name: "example".into(),
+            dtype: "i32".into(),
             volume: false,
-            name: "a".into(),
-            dtype: "u1".into(),
             shape: vec![2, 3, 2, 2],
             data: Data::Memory((0..24).map(f64::from).collect()),
-        };
-        let mut view = View {
-            axis: 0,
-            slice: 1,
-            frame: 1,
-            color: false,
-        };
-        assert_eq!(
-            a.plane(
-                plane::Key {
-                    axis: view.axis,
-                    slice: view.slice,
-                    frame: view.frame,
-                    rect: a.bounds(view.axis)
-                },
-                false
-            )
-            .unwrap()
-            .values,
-            [13., 15., 17., 19., 21., 23.]
-        );
-        view.axis = 1;
-        assert_eq!(
-            a.plane(
-                plane::Key {
-                    axis: view.axis,
-                    slice: view.slice,
-                    frame: view.frame,
-                    rect: a.bounds(view.axis)
-                },
-                false
-            )
-            .unwrap()
-            .values,
-            [5., 7., 17., 19.]
-        );
-        view.axis = 2;
-        assert_eq!(
-            a.plane(
-                plane::Key {
-                    axis: view.axis,
-                    slice: view.slice,
-                    frame: view.frame,
-                    rect: a.bounds(view.axis)
-                },
-                false
-            )
-            .unwrap()
-            .values,
-            [3., 7., 11., 15., 19., 23.]
-        );
+        }
     }
+
+    #[test]
+    fn frames_and_axes() {
+        let a = array();
+        for (axis, expected) in [
+            vec![13., 15., 17., 19., 21., 23.],
+            vec![5., 7., 17., 19.],
+            vec![3., 7., 11., 15., 19., 23.],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = Key {
+                axis,
+                slice: 1,
+                frame: 1,
+                rect: a.bounds(axis),
+            };
+            assert_eq!(a.plane(key, false).unwrap().values, expected);
+        }
+    }
+
     #[test]
     fn palette() {
-        assert_eq!(rgb(1.), [255, 232, 159]);
-        assert_ne!(rgb(0.), rgb(f64::NAN));
+        assert_eq!(Palette::Ember.rgb(1.), [255, 232, 159]);
+        assert_eq!(Palette::Viridis.rgb(0.), [68, 1, 84]);
+        assert_eq!(Palette::Inferno.rgb(1.), [252, 255, 164]);
+        assert_ne!(Palette::Gray.rgb(0.), Palette::Gray.rgb(f64::NAN));
+    }
+
+    #[test]
+    fn pan_zoom_and_inspection_use_source_coordinates() {
+        let a = array();
+        let args = Args::parse_from(["scipeek", "demo.npy", "-i"]);
+        let mut v = View::new(&args, &a).unwrap();
+        for c in "+jli".chars() {
+            v.handle(&a, Char(c));
+        }
+        assert!(
+            v.render(&a, &args)
+                .unwrap()
+                .contains("row 2   column 1   value 22")
+        );
+        v.handle(&a, Char('h'));
+        assert!(
+            v.render(&a, &args)
+                .unwrap()
+                .contains("row 2   column 0   value 20")
+        );
+        v.handle(&a, Char('0'));
+        assert_eq!(v.key.rect, a.bounds(0));
+        assert!(v.cursor.is_none());
+    }
+
+    #[test]
+    fn lru_keeps_four_windows_and_reuses_the_latest() {
+        let a = demo();
+        let mut cache = Cache::default();
+        let mut key = Key {
+            axis: 0,
+            slice: 1,
+            frame: 0,
+            rect: a.bounds(0),
+        };
+        let first = cache.get(&a, key, false).unwrap();
+        for slice in 2..5 {
+            cache.get(&a, Key { slice, ..key }, false).unwrap();
+        }
+        assert!(Rc::ptr_eq(&first, &cache.get(&a, key, false).unwrap()));
+        key.slice = 5;
+        cache.get(&a, key, false).unwrap();
+        assert_eq!(cache.0.len(), 4);
+        assert!(cache.0.iter().all(|(k, _)| k.slice != 2));
+    }
+
+    #[test]
+    fn row_and_column_vectors_use_the_same_trace() {
+        let args = Args::parse_from(["scipeek", "v.npy", "--plain"]);
+        let trace = |shape: Vec<usize>| {
+            let a = Array {
+                shape,
+                data: Data::Memory((0..1000).map(f64::from).collect()),
+                ..array()
+            };
+            let mut v = View::new(&args, &a).unwrap();
+            v.render(&a, &args)
+                .unwrap()
+                .lines()
+                .nth(3)
+                .unwrap()
+                .to_owned()
+        };
+        let line = trace(vec![1000]);
+        assert!(line.contains('█'));
+        assert_eq!(trace(vec![1, 1000]), line);
+        assert_eq!(trace(vec![1000, 1]), line);
     }
 }

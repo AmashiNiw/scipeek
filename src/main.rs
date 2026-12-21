@@ -1,5 +1,6 @@
 mod hdf;
 mod numpy;
+mod palette;
 mod plane;
 mod raw;
 mod stats;
@@ -51,7 +52,7 @@ struct Args {
     /// Render without ANSI escapes
     #[arg(long)]
     plain: bool,
-    /// Browse slices using arrows, a and [ ]
+    /// Browse, zoom, pan and inspect values
     #[arg(short, long, conflicts_with = "list")]
     interactive: bool,
     /// Use a grayscale heatmap
@@ -60,6 +61,9 @@ struct Args {
     /// Scan every value in the visible window for statistics and histogram
     #[arg(long)]
     exact: bool,
+    /// Heatmap colour map
+    #[arg(long, value_enum, default_value = "ember", conflicts_with = "gray")]
+    palette: palette::Palette,
 }
 
 struct Array {
