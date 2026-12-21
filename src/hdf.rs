@@ -1,6 +1,8 @@
 use super::*;
 use anyhow::bail;
-use hdf5_reader::{Dataset, Datatype, Hdf5File, OpenOptions, group::Group};
+use hdf5_reader::{
+    Dataset, Datatype, Hdf5File, OpenOptions, SliceInfo, SliceInfoElem, group::Group,
+};
 use std::collections::HashSet;
 
 fn list(group: &Group, path: &str, seen: &mut HashSet<u64>, depth: usize) -> Result<()> {
@@ -26,22 +28,13 @@ fn list(group: &Group, path: &str, seen: &mut HashSet<u64>, depth: usize) -> Res
     Ok(())
 }
 
-fn numeric(ds: &Dataset) -> Result<(String, Vec<f64>)> {
-    let dims = ds
-        .shape()
-        .iter()
-        .map(|&n| usize::try_from(n))
-        .collect::<Result<Vec<_>, _>>()?;
-    if dims.contains(&0) {
-        return Ok(("empty".into(), vec![]));
-    }
-    checked_size(&dims)?;
+pub fn numeric(ds: &Dataset, selection: &SliceInfo) -> Result<Vec<f64>> {
     macro_rules! load {
         ($t:ty) => {
-            (
-                stringify!($t).to_string(),
-                ds.read_array::<$t>()?.iter().map(|&v| v as f64).collect(),
-            )
+            ds.read_slice::<$t>(selection)?
+                .iter()
+                .map(|&v| v as f64)
+                .collect()
         };
     }
     Ok(match ds.dtype() {
@@ -92,7 +85,10 @@ fn numeric(ds: &Dataset) -> Result<(String, Vec<f64>)> {
 }
 
 pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
-    let options = OpenOptions::default().with_max_read_bytes(256 * 1024 * 1024);
+    let options = OpenOptions::default()
+        .with_chunk_cache_bytes(16 << 20)
+        .with_max_chunk_bytes(64 << 20)
+        .with_max_read_bytes(64 << 20);
     let file = Hdf5File::open_with_options(source, options)?;
     let key = args.key.as_deref().or_else(|| {
         source
@@ -116,17 +112,15 @@ pub fn open(args: &Args, source: &std::path::Path) -> Result<Option<Array>> {
             .map(Some);
     }
     let ds = file.dataset(path).context("unknown dataset, use --list")?;
-    let (dtype, values) = numeric(&ds)?;
+
     let shape = ds.shape().iter().map(|&n| n as usize).collect::<Vec<_>>();
-    ensure!(
-        checked_size(&shape)? == values.len(),
-        "invalid dataset shape"
-    );
+    checked_size(&shape)?;
+    let dtype = type_name(&ds)?;
     Ok(Some(Array {
         name,
         dtype,
         shape,
-        values,
+        data: Data::Hdf(Box::new(ds)),
         volume: false,
     }))
 }
@@ -147,29 +141,12 @@ fn sparse(group: Group, name: String) -> Result<Array> {
     );
     let (rows, cols) = (dims[0] as usize, dims[1] as usize);
     let (major, minor) = if csr { (rows, cols) } else { (cols, rows) };
-    let index = |key: &str| -> Result<Vec<usize>> {
-        let ds = group.dataset(key)?;
-        ensure!(
-            matches!(ds.dtype(), Datatype::FixedPoint { .. }),
-            "expected integer indices"
-        );
-        let (_, v) = numeric(&ds)?;
-        v.into_iter()
-            .map(|i| {
-                ensure!((0.0..=i32::MAX as f64).contains(&i), "invalid sparse index");
-                Ok(i as usize)
-            })
-            .collect()
-    };
-    let offsets = index("indptr")?;
-    let indices = index("indices")?;
-    let (dtype, data) = numeric(&group.dataset("data")?)?;
+    let mut offsets = Vector::new(group.dataset("indptr")?, true)?;
+    let mut indices = Vector::new(group.dataset("indices")?, true)?;
+    let mut data = Vector::new(group.dataset("data")?, false)?;
+    let dtype = type_name(&data.ds)?;
     ensure!(
-        offsets.len() == major + 1
-            && offsets[0] == 0
-            && offsets[major] == data.len()
-            && offsets.is_sorted()
-            && indices.len() == data.len(),
+        offsets.len == major + 1 && offsets.index()? == 0 && indices.len == data.len,
         "invalid sparse offsets"
     );
     let dy = rows.div_ceil(512);
@@ -177,14 +154,17 @@ fn sparse(group: Group, name: String) -> Result<Array> {
     let height = rows.div_ceil(dy);
     let width = cols.div_ceil(dx);
     let mut values = vec![0.; height * width];
-    for (i, pair) in offsets.windows(2).enumerate() {
-        for j in pair[0]..pair[1] {
-            let k = indices[j];
+    for i in 0..major {
+        let end = offsets.index()?;
+        ensure!(end >= data.pos && end <= data.len, "invalid sparse offsets");
+        while data.pos < end {
+            let k = indices.index()?;
             ensure!(k < minor, "sparse index out of bounds");
             let (r, c) = if csr { (i, k) } else { (k, i) };
-            values[(r / dy) * width + c / dx] += data[j];
+            values[(r / dy) * width + c / dx] += data.next()?;
         }
     }
+    ensure!(data.pos == data.len, "incomplete sparse offsets");
     let mut caption = format!("{name}  {encoding}");
     if dy > 1 || dx > 1 {
         for (i, value) in values.iter_mut().enumerate() {
@@ -197,7 +177,70 @@ fn sparse(group: Group, name: String) -> Result<Array> {
         name: caption,
         dtype,
         shape: vec![height, width],
-        values,
+        data: Data::Memory(values),
         volume: false,
     })
+}
+
+fn type_name(ds: &Dataset) -> Result<String> {
+    Ok(match ds.dtype() {
+        Datatype::FixedPoint { size, signed, .. } => {
+            format!("{}{}", if *signed { "i" } else { "u" }, *size as usize * 8)
+        }
+        Datatype::FloatingPoint { size, .. } => format!("f{}", *size as usize * 8),
+        _ => bail!("select a numeric dataset with --key"),
+    })
+}
+
+// Pull each storage vector independently. Rows may cross batch boundaries.
+struct Vector {
+    ds: Dataset,
+    len: usize,
+    pos: usize,
+    batch: std::vec::IntoIter<f64>,
+}
+
+impl Vector {
+    fn new(ds: Dataset, integer: bool) -> Result<Self> {
+        ensure!(ds.shape().len() == 1, "expected a sparse vector");
+        ensure!(
+            !integer || matches!(ds.dtype(), Datatype::FixedPoint { .. }),
+            "expected integer indices"
+        );
+        Ok(Self {
+            len: usize::try_from(ds.shape()[0])?,
+            ds,
+            pos: 0,
+            batch: Vec::new().into_iter(),
+        })
+    }
+
+    fn next(&mut self) -> Result<f64> {
+        if self.batch.len() == 0 {
+            ensure!(self.pos < self.len, "truncated sparse vector");
+            let range = SliceInfoElem::Slice {
+                start: self.pos as u64,
+                end: self.pos.saturating_add(65536).min(self.len) as u64,
+                step: 1,
+            };
+            self.batch = numeric(
+                &self.ds,
+                &SliceInfo {
+                    selections: vec![range],
+                },
+            )?
+            .into_iter();
+        }
+        self.pos += 1;
+        self.batch.next().context("empty sparse batch")
+    }
+
+    fn index(&mut self) -> Result<usize> {
+        let v = self.next()?;
+        ensure!(
+            (0.0..=9007199254740991.).contains(&v),
+            "invalid sparse index"
+        );
+        Ok(v as usize)
+    }
 }
