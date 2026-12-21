@@ -1,0 +1,4 @@
+[plugin]
+prepend_previewers = [
+  { url = "*.{npy,npz,h5,hdf5,h5ad,nii,nii.gz,safetensors}", run = "scipeek" },
+]
