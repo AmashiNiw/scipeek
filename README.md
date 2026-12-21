@@ -21,6 +21,8 @@ installation. The MRI in the recording is a separate [public template](#recordin
 ## Open a file
 
 ```sh
+scipeek model.safetensors --list
+scipeek model.safetensors -k layer.weight
 scipeek weights.npy
 scipeek results.npz --list
 scipeek results.npz --key embeddings
@@ -37,6 +39,7 @@ Indices start at zero. The fourth axis always selects the frame.
 
 | File | Default view |
 | --- | --- |
+| `.safetensors` | Largest supported 2D tensor by byte size, then the largest supported tensor if there are no matrices. Use `--list` for names, types and shapes. |
 | `.npy` | Numeric or boolean array. Both C and Fortran order work. |
 | `.npz` | First array alphabetically. Use `--list` and `--key` to choose another. |
 | `.h5`, `.hdf5` | Group and dataset paths with dimensions. Select a numeric dataset with `--key`. |
